@@ -1,5 +1,7 @@
 const CHUNK_BYTES = 16 * 1024 * 1024;
 const MAX_CHUNKS = 10_000;
+const MAX_ACTIVE_FILES = 2;
+const FOLDER_PREPARE_TIMEOUT_MS = 30_000;
 const DAV = 'DAV:';
 const OWN_CLOUD = 'http://owncloud.org/ns';
 const SEARCH_BATCH = 64;
@@ -273,8 +275,9 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
     const rows = new Map();
     const selected = new Map();
     const initialWrites = new Map();
+    const active = new Map();
+    const preparingFolders = new Map();
     let journalPromise;
-    let active = null;
     let enabled = false;
 
     const journal = () => {
@@ -353,15 +356,38 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
         return parseFolders(await result.text(), url);
     }
 
+    async function prepareFolder(folder, signal) {
+        signal.throwIfAborted();
+        if (!preparingFolders.has(folder)) {
+            // Another upload may need the same folder even if this row pauses.
+            const sharedSignal = AbortSignal.timeout(FOLDER_PREPARE_TIMEOUT_MS);
+            const preparation = davRequest('MKCOL', folder, {signal: sharedSignal}).then(result => {
+                requireStatus(result, [201, 405]);
+                if (result.status === 405) return properties(folder, 0, sharedSignal);
+            }).finally(() => preparingFolders.delete(folder));
+            preparingFolders.set(folder, preparation);
+        }
+
+        let abort;
+        const paused = new Promise((resolve, reject) => {
+            abort = () => reject(signal.reason);
+            signal.addEventListener('abort', abort, {once: true});
+        });
+        try {
+            await Promise.race([preparingFolders.get(folder), paused]);
+        } finally {
+            signal.removeEventListener('abort', abort);
+        }
+    }
+
     async function prepare(row, db, signal) {
         if (row.phase !== 'new') return;
         const parents = row.parts.slice(0, -1);
         for (let depth = 1; depth <= parents.length; depth++) {
             const folder = destination(parents.slice(0, depth));
-            const result = await davRequest('MKCOL', folder, {signal});
-            requireStatus(result, [201, 405]);
-            if (result.status === 405) await properties(folder, 0, signal);
+            await prepareFolder(folder, signal);
         }
+        signal.throwIfAborted();
         await chooseDestination(row, db, signal);
     }
 
@@ -683,18 +709,20 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
     }
 
     function pump() {
-        if (!enabled || active) return;
-        const row = [...rows.values()].find(item => item.state === 'queued');
-        if (!row) {
-            enabled = false;
-            return;
+        if (!enabled) return;
+        while (active.size < MAX_ACTIVE_FILES) {
+            const row = [...rows.values()].find(item => item.state === 'queued' && !active.has(item.id));
+            if (!row) {
+                if (active.size === 0) enabled = false;
+                return;
+            }
+            const job = {row, controller: new AbortController(), intent: '', confirmed: 0};
+            active.set(row.id, job);
+            job.done = process(job).finally(() => {
+                active.delete(row.id);
+                pump();
+            });
         }
-        const job = {row, controller: new AbortController(), intent: '', confirmed: 0};
-        active = job;
-        job.done = process(job).finally(() => {
-            if (active === job) active = null;
-            pump();
-        });
     }
 
     async function restore() {
@@ -740,7 +768,7 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
 
     function attachFile(id, file) {
         const row = rows.get(id);
-        if (!row || !['awaiting-file', 'paused', 'error'].includes(row.state) || active?.row === row) return false;
+        if (!row || !['awaiting-file', 'paused', 'error'].includes(row.state) || active.has(id)) return false;
         if (file?.name !== row.name || file.size !== row.size || file.lastModified !== row.lastModified
             || typeof file.slice !== 'function') {
             update(row, 'awaiting-file', 'Choose the original file with the same name, size and modification time.');
@@ -755,7 +783,7 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
     function attachFolder(files) {
         const waiting = new Map();
         for (const row of rows.values()) {
-            if (!awaitsOriginalFolder(row) || active?.row === row) continue;
+            if (!awaitsOriginalFolder(row) || active.has(row.id)) continue;
             const key = sourceKey(row.sourceParts.join('/'), row.size, row.lastModified);
             const group = waiting.get(key) ?? [];
             group.push(row);
@@ -866,17 +894,18 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
     function pause(id) {
         const row = rows.get(id);
         if (!row || !['queued', 'uploading', 'verifying'].includes(row.state)) return false;
-        if (active?.row === row) {
-            if (active.intent) return false;
-            active.intent = 'pause';
-            active.controller.abort();
+        const job = active.get(id);
+        if (job) {
+            if (job.intent) return false;
+            job.intent = 'pause';
+            job.controller.abort();
         } else update(row, 'paused');
         return true;
     }
 
     function retry(id) {
         const row = rows.get(id);
-        if (!row || active?.row === row || !['paused', 'error', 'needs-review'].includes(row.state)) return false;
+        if (!row || active.has(id) || !['paused', 'error', 'needs-review'].includes(row.state)) return false;
         if (!selected.has(id) && !['review', 'committing'].includes(row.phase)) {
             update(row, 'awaiting-file');
             return false;
@@ -890,8 +919,8 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
         const row = rows.get(id);
         if (!row || ['assembling', 'verifying', 'done', 'verified', 'needs-review', 'cancelling', 'cancelled'].includes(row.state)) return false;
         update(row, 'cancelling');
-        const job = active;
-        if (job?.row === row) {
+        const job = active.get(id);
+        if (job) {
             job.intent = 'cancel';
             if (job.db && row.phase === 'receiving') {
                 // The active job still holds the cross-tab lock and may be waiting on a chunk.
