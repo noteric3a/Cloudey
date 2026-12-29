@@ -51,6 +51,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: volume
+        source: nvme
+        target: /dav-request-body
+        volume:
+          nocopy: true
+          subpath: CloudDrive/edge-body
     networks:
       frontend:
         ipv4_address: ${PROXY_IP:?}

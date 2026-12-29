@@ -14,6 +14,7 @@ The existing Tailscale sidecar forwards this port to Nginx on the operator-confi
 | Nextcloud installation, configuration, custom apps and themes | `ee-nvme` volume, `CloudDrive/html` |
 | File data, versions and app data | `ee-nvme` volume, `CloudDrive/files` |
 | MariaDB data | `ee-nvme` volume, `CloudDrive/database` |
+| Temporary direct WebDAV request bodies | `ee-nvme` volume, private `CloudDrive/edge-body` subpath |
 | Credentials, runtime configuration and TLS material | `~/.local/share/ee-clouddrive/production` |
 | Service definitions and pinned image digests | `compose.yaml`, `compose.production.yaml` and `deploy/images.env` |
 | Staging | Separate project, credentials and volumes on NAS loopback port 18880 |
@@ -43,6 +44,14 @@ The services use Docker's `unless-stopped` restart policy. Use `deploy/cloud pro
 NAS status shows the latest backup attempt, the last successful recovery point and up to eight recent completed or deferred attempts. The timeline displays outcomes and UTC timestamps. It starts with the existing latest outcome and pinned verification, then grows as backups run. NAS status sends an in-app notification to `clouddrive-admin` when a drive check needs attention, a volume reaches 90% usage, or the backup fails or becomes overdue. Ubuntu's free-space sample remains available when the drive checks fail. An additional advisory notification marks Ubuntu critical below 8 GiB free because Linux, Docker and staging share that filesystem. A condition alerts again after it clears and recurs.
 
 After an interrupted or capacity-constrained direct WebDAV overwrite, verify the destination against the original before syncing the change to other devices. The signed 35.0.4 capacity test returned HTTP 204 on a streamed replacement even though the active bytes changed. **Versions** and the verified backup provide recovery points. The isolated test recovered the exact prior version into a separate file. Live CloudDrive uses the signed DAV implementation, and the local overwrite candidate runs only in isolated review. [Signed release gate](feature-validation.md#signed-release-gate) · [Local overwrite candidate](feature-validation.md#local-overwrite-candidate) · [Nextcloud issue](https://github.com/nextcloud/server/issues/62853)
+
+### Direct WebDAV request buffer
+
+The reviewed edge configuration buffers complete direct file PUT bodies, including File Drop, before sending them to Nextcloud. It finishes forwarding a fully received body if the client disconnects during publication. Keep the request limit at 1 GiB per direct PUT and the edge limit at 16 active direct PUTs. Excess requests return HTTP 429. Nextcloud's chunk upload endpoint continues to stream, so large chunked uploads keep their existing path. Edge failures on these direct paths log status, upstream status and byte count without filenames or share tokens. [Nginx request buffering](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_request_buffering)
+
+Test with `python3 -B tests/dav_upload_buffer_review.py` using the stopped, isolated transfer-review project. The rehearsal uses a 1 MiB temporary filesystem to test spill failure. Production's `CloudDrive/edge-body` directory must be dedicated to this buffer and outside the app files, backup input and Samba shares. Buffering protects against incomplete client bodies and capacity failures at the edge. A Nextcloud storage failure after admission still requires the separate signed-release gate.
+
+An existing deployment needs a private render of the updated `deploy/nginx.conf` and a replacement edge container to attach the new volume subpath. Reuse the current network and TLS settings when rendering. Keep the previous rendered config and Compose definition for rollback. Apply the edge change in an authorized maintenance window with idle uploads and verify the HTTPS route, ordinary direct PUT, File Drop and chunked uploads before reopening normal use.
 
 ## Renew the HTTPS certificate
 
