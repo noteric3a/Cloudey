@@ -18,6 +18,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tarfile
 import tempfile
 from threading import Barrier
 import time
@@ -297,8 +298,102 @@ def signed_scratch(marker):
     return Path(tempfile.mkdtemp(prefix='cloudey-capacity-' + marker + '-', dir=memory))
 
 
+def restore_guard_bundle(seed, scratch, release, restic, compose):
+    archive = scratch / 'dav-guard.tar'
+    overlay_cli = [sys.executable, '-B', ROOT / 'deploy/dav_overlay_bundle.py']
+    subprocess.run([*overlay_cli, 'pack', seed, archive], check=True, timeout=70)
+
+    password = scratch / 'guard-repository-password'
+    with password.open('x') as output:
+        output.write(secrets.token_hex(32) + '\n')
+    environment = {key: value for key, value in os.environ.items() if not key.startswith('RESTIC_')}
+    restic_command = [restic, '--repo', scratch / 'guard-repository', '--password-file', password,
+                      '--no-cache', '--compression', 'off']
+    subprocess.run([*restic_command, 'init'], env=environment, check=True, timeout=45, stdout=subprocess.DEVNULL)
+    with archive.open('rb') as source:
+        subprocess.run([*restic_command, 'backup', '--stdin', '--stdin-filename', archive.name], stdin=source,
+                       env=environment, check=True, timeout=45, stdout=subprocess.DEVNULL)
+    subprocess.run([*restic_command, 'check', '--read-data'], env=environment, check=True, timeout=45,
+                   stdout=subprocess.DEVNULL)
+    restored = scratch / 'restored-dav-guard.tar'
+    with restored.open('xb') as output:
+        subprocess.run([*restic_command, 'dump', 'latest', '/' + archive.name], env=environment, check=True,
+                       timeout=45, stdout=output)
+    data = restored.read_bytes()
+    require(archive.read_bytes() == data, 'Restic recovered different DAV guard archive bytes.')
+
+    directory = scratch / 'restored-overlay'
+    override = scratch / 'guard.compose.json'
+    image_id = release[1]
+    wrong_image = 'sha256:' + ('0' if image_id[7] != '0' else '1') + image_id[8:]
+    changed_archive = scratch / 'changed-dav-guard.tar'
+    with tarfile.open(restored, 'r:') as bundle:
+        offset = bundle.getmember(OVERLAY_PATHS[0]).offset_data
+    with changed_archive.open('xb') as output:
+        output.write(data[:offset] + bytes([data[offset] ^ 1]) + data[offset + 1:])
+    for candidate, candidate_image, error in (
+        (restored, wrong_image, 'manifest does not match'),
+        (changed_archive, image_id, 'overlay bytes failed verification'),
+    ):
+        rejected = subprocess.run([*overlay_cli, 'restore', candidate, candidate_image, directory, override],
+                                  capture_output=True, text=True, timeout=30, check=False)
+        require(rejected.returncode != 0 and error in rejected.stderr and not directory.exists() and not override.exists(),
+                'An invalid guard archive was not refused before materializing any files.')
+    subprocess.run([*overlay_cli, 'restore', restored, image_id, directory, override], check=True, timeout=45)
+    mounts = {str(directory / name): '/var/www/html/' + name for name in OVERLAY_PATHS}
+    verify_guard_compose(compose, override, scratch, image_id, mounts)
+    evidence = {'encrypted_backup_read_data': 'passed', 'archive_sha256': digest(data), 'wrong_image_rejected': True,
+                'changed_archive_rejected': True, 'app_and_cron_compose_mounts': 'passed'}
+    return mounts, evidence
+
+
+def verify_guard_compose(compose, override, scratch, image_id, mounts):
+    compose_command = [compose, '--project-name', 'cloudey-guard-review', '--env-file', ROOT / 'deploy/images.env',
+                       '-f', ROOT / 'compose.yaml', '-f', ROOT / 'compose.production.yaml']
+    environment = {'PATH': os.defpath, 'CLOUD_HOST': 'guard-review.example.test',
+                   'CLOUD_URL': 'https://guard-review.example.test', 'CLOUD_STATE': str(scratch),
+                   'CLOUD_NAS_NETWORK': 'guard-review-placeholder', 'CLOUD_EDGE_IP': '192.0.2.4',
+                   'FRONT_SUBNET': '198.51.100.0/28', 'APP_IP': '198.51.100.2',
+                   'PROXY_IP': '198.51.100.3', 'PROXY_REGEX': r'^198\.51\.100\.3$'}
+
+    def render(*files):
+        return json.loads(subprocess.check_output([*compose_command, *files, 'config', '--format', 'json'],
+                                                  env=environment, timeout=45))
+
+    baseline = render()
+    candidate = render('-f', override)
+    destinations = set(mounts.values())
+    for role in ('app', 'cron'):
+        service = candidate['services'][role]
+        require(service.pop('image') == image_id and service.pop('pull_policy') == 'never',
+                'Rendered Compose did not pin the reviewed image for ' + role)
+        volumes = service['volumes']
+        overlay = [entry for entry in volumes if entry['target'] in destinations]
+        require({entry['source']: entry['target'] for entry in overlay} == mounts and len(overlay) == len(mounts)
+                and all(entry['type'] == 'bind' and entry['read_only']
+                        and entry['bind'].get('create_host_path') is False for entry in overlay),
+                'Rendered Compose guard mounts do not match the restored immutable files.')
+        service['image'] = baseline['services'][role]['image']
+        service['volumes'] = [entry for entry in volumes if entry['target'] not in destinations]
+    require(candidate == baseline, 'The guard overlay changed an unrelated setting in the deployment template.')
+
+
+def verify_guard_mounts(container, image_id, mounts):
+    runtime = inspected(container)
+    destinations = set(mounts.values())
+    overlay = [mount for mount in runtime['Mounts'] if mount['Destination'] in destinations]
+    require(runtime['Image'] == image_id and len(overlay) == len(mounts)
+            and {entry['Source']: entry['Destination'] for entry in overlay} == mounts
+            and all(entry['Type'] == 'bind' and not entry['RW'] for entry in overlay),
+            'The running role did not receive both read-only files from the reviewed image.')
+    for source, target in mounts.items():
+        actual = docker('exec', '--user', 'www-data', container, 'sha256sum', target).split()[0]
+        require(actual == digest(Path(source).read_bytes()),
+                'The runtime guard file differs from the verified archive.')
+
+
 @contextmanager
-def signed_fault_app(directory, marker, release):
+def signed_fault_app(directory, marker, release, package_tools=None):
     _, db, cache, network = review_scope()
     prefix = PROJECT + '-signed-' + marker
     scratch = signed_scratch(marker)
@@ -388,7 +483,15 @@ exec php occ maintenance:install --no-interaction --admin-user=qa-capacity-boots
             dav_root = '/srv/clouddrive/' + owner.username
             fault_mounts.append(f'type=tmpfs,dst={dav_root}/files/limited,tmpfs-size={CAPACITY},tmpfs-mode=0750')
             fixtures.append((dav_root, owner, chunked))
+        identity = verify_signed_source(seed, seed_dav, release) if package_tools else None
+        package = None
+        if package_tools:
+            mounts, package = restore_guard_bundle(seed, scratch, release, *package_tools)
+            overlay_mounts = [bind(source, target) for source, target in mounts.items()]
+            print('Encrypted archive restored exactly and Compose rendered both read-only guard mounts.', flush=True)
         docker('stop', '--time', '10', seed)
+        if package_tools:
+            fault_mounts.extend(overlay_mounts)
         tested = start('app', release[1], fault_mounts, env, memory='1536m')
         dav = review_dav(tested, network)
         wait_for(lambda: ready(dav), 'The signed test app is unavailable or would require a migration.')
@@ -398,8 +501,17 @@ exec php occ maintenance:install --no-interaction --admin-user=qa-capacity-boots
                 'The signed app did not receive its own writable memory-backed data mounts.')
         for dav_root, _, _ in fixtures:
             prepare_tmpfs(tested, dav_root)
-        identity = verify_signed_source(tested, dav, release)
-        yield tested, dav, identity, fixtures
+        if package_tools:
+            worker = start('cron-review', release[1], [*app_mounts, *overlay_mounts], env,
+                           memory='192m', command=('sleep', '600'))
+            for role in (tested, worker):
+                verify_guard_mounts(role, release[1], mounts)
+            require(status(dav)['versionstring'] == release[2], 'Restored guard app release changed.')
+            verify_overlay_integrity(tested)
+            package.update({'both_runtime_mounts_verified': True, 'expected_signature_differences_only': True})
+        else:
+            identity = verify_signed_source(tested, dav, release)
+        yield tested, dav, identity, fixtures, package
     finally:
         for name in reversed(containers):
             if inspected(name)['State']['Running']:
@@ -771,9 +883,14 @@ def main():
     target.add_argument('--guarded', action='store_true', help='Trial the version-bound local overwrite overlay.')
     target.add_argument('--signed-image', help='Gate a locally available official nextcloud:<version>-apache@sha256:<digest>')
     parser.add_argument('--chunked-request', action='store_true', help='Send the failed PUT without Content-Length.')
+    parser.add_argument('--packaged-guard', action='store_true', help='Restore and test the guard on the signed image.')
+    parser.add_argument('--restic-bin', default='restic')
+    parser.add_argument('--compose-bin', default='docker-compose')
     args = parser.parse_args()
     if args.signed_image and args.chunked_request:
         parser.error('--signed-image always tests both HTTP request framings')
+    if args.packaged_guard and not args.signed_image:
+        parser.error('--packaged-guard requires --signed-image')
     os.umask(0o077)
     require(STATE.is_dir() and not STATE.is_symlink() and STATE.stat().st_mode & 0o077 == 0,
             'Expected an owner-private transfer review state directory.')
@@ -785,10 +902,14 @@ def main():
         print(f'Private capacity evidence: {evidence}', flush=True)
         if args.signed_image:
             release = signed_image(args.signed_image)
-            with signed_fault_app(evidence, marker, release) as (container, dav, identity, fixtures):
+            package_tools = (args.restic_bin, args.compose_bin) if args.packaged_guard else None
+            with signed_fault_app(evidence, marker, release, package_tools) as (container, dav, identity, fixtures, package):
                 workflows = {}
-                for name, check in (('healthy_conditional_put_and_chunked_move', verify_native_writes),
-                                    ('concurrent_conditional_put', verify_native_race)):
+                native_checks = () if args.packaged_guard else (
+                    ('healthy_conditional_put_and_chunked_move', verify_native_writes),
+                    ('concurrent_conditional_put', verify_native_race),
+                )
+                for name, check in native_checks:
                     try:
                         check(dav, fixtures[0][1])
                         workflows[name] = 'passed'
@@ -798,12 +919,16 @@ def main():
                 for root, owner, chunked in fixtures:
                     mode = 'streamed' if chunked else 'content_length'
                     try:
-                        cases[mode] = verify(container, root + '/files/limited', dav, owner, chunked_request=chunked)
+                        cases[mode] = verify(container, root + '/files/limited', dav, owner,
+                                             guarded=args.packaged_guard, chunked_request=chunked)
                     except SmokeError as error:
                         cases[mode] = {'passed': False, 'error': str(error)}
-            result = {'mode': 'signed_release', 'source': identity, 'native_workflows': workflows, 'capacity': cases,
+            result = {'mode': 'packaged_guard' if args.packaged_guard else 'signed_release', 'source': identity,
+                      'native_workflows': workflows, 'capacity': cases,
                       'passed': all(case['passed'] for case in cases.values())
                       and all(check == 'passed' for check in workflows.values())}
+            if package is not None:
+                result['package'] = package
         else:
             with fault_app(evidence, marker, guarded=args.guarded) as (container, directory, dav, owner):
                 result = verify(container, directory, dav, owner, guarded=args.guarded,

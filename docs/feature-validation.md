@@ -76,7 +76,19 @@ python3 -B tests/full_disk_review.py --guarded --chunked-request
 
 Each run builds two files from exact 35.0.4 source hashes, verifies the result and binds it read-only into a throwaway review app. The bounded capacity fault preserved the original file and metadata for PUTs with a known body length and PUTs streamed without a length header. Concurrent attempts produced at most one commit. A stale revision after admission returned 412. Healthy direct and chunked replacements kept version history and final checksums. The injected final rename failure preserved the original. The publication check rejected mismatched permissions and, with matching permissions, retained a private file's mode.
 
-Nextcloud's core and DAV app signature checks detected the two expected differences in the isolated app. The live app passed the stock core signature check. A signed server update needs to pass the equivalent stock storage regression and an isolated backup and restore rehearsal before release. A local-code rollout would also need explicit runtime packaging that preserves the installed code through image updates and restores. [Nextcloud code signing](https://docs.nextcloud.com/server/stable/admin_manual/issues/code_signing.html)
+### Encrypted overlay recovery rehearsal
+
+The [overlay packager](../deploy/dav_overlay_bundle.py) records the checked PHP files and their exact Docker image ID in a small tar archive. `pack` requires an initialized, running 35.0.4 container with the original reviewed file hashes. `restore` requires the independently selected local image ID and fresh output paths. It refuses mismatched images and altered payloads before creating a mount directory. The generated Compose override pins that image and mounts the two recovered files read-only into both the web and scheduled service roles. [Docker Compose bind mounts](https://docs.docker.com/reference/compose-file/services/#volumes)
+
+```sh
+python3 -B tests/full_disk_review.py \
+  --signed-image nextcloud:35.0.4-apache@sha256:8c1f902eaa3790823facb734357a6697d606ef483a19a9db2b4999635085cfe1 \
+  --packaged-guard --restic-bin /path/to/restic --compose-bin /path/to/docker-compose
+```
+
+Use the same private prerequisites as the signed release gate. The rehearsal builds the archive from the clean official fixture, seeds an encrypted Restic repository, runs the full data check and restores the archive by its snapshot path. It checks the recovered bytes and the merged Compose template, then verifies both runtime mounts and reruns the same fixed-length and streamed capacity faults on the recovered app. The worker fixture checks mounts and file access without scheduling jobs. The ordinary release gate still tests signed stock code on its own.
+
+The recovered app returned HTTP 500 for both capacity faults and kept the original SHA-256, file ID, ETag and modification time. Both signature checkers reported only the reviewed source changes. Keep the integrity reports active. Before a live release, include the artifact in the normal backup manifest, verify the actual production image and storage layout in a full isolated restore, and require a fresh signed release test on each upstream update. The package is bound to 35.0.4 and has no production activation step. [Nextcloud code signing](https://docs.nextcloud.com/server/stable/admin_manual/issues/code_signing.html)
 
 ## Upstream references
 
