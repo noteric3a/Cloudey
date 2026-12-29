@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
+    <id>ee_cloud_transfers</id>
+    <name>Transfers</name>
+    <summary>Resumable uploads for CloudDrive</summary>
+    <description>Send files and folders to CloudDrive and resume interrupted uploads through the standard WebDAV endpoint.</description>
+    <version>0.1.0</version>
+    <licence>AGPL-3.0-or-later</licence>
+    <author>CloudDrive</author>
+    <namespace>EeCloudTransfers</namespace>
+    <category>files</category>
+    <dependencies>
+        <nextcloud min-version="35" max-version="35"/>
+    </dependencies>
+    <navigations>
+        <navigation>
+            <name>Transfers</name>
+            <route>ee_cloud_transfers.page.index</route>
+            <order>12</order>
+        </navigation>
+    </navigations>
+</info>

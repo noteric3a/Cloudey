@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# Restore a verified production set into fresh NVMe subpaths and a loopback clone.
+set -euo pipefail
+set -o noclobber
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+source "$HOME/.local/share/ee-clouddrive/production/operator.env"
+test "$(hostname -s)" = "${CLOUD_NAS_HOSTNAME:?}"
+
+
+compose_binary=${CLOUDDRIVE_COMPOSE:-$PWD/.tools/compose}
+test -x "$compose_binary"
+test -z "$(ss -H -ltn '( sport = :18881 )')"
+mode=${1:---latest}
+case "$mode" in --latest|--initial) ;; *) printf 'Usage: %s [--latest|--initial]\n' "$0" >&2; exit 2;; esac
+test "$#" -le 1
+runner=ee-clouddrive-backup
+test "$(docker inspect --format '{{index .Config.Labels "io.ee.purpose"}} {{.HostConfig.NetworkMode}}' "$runner")" = 'clouddrive-backup none'
+backup=(docker exec "$runner" /usr/bin/restic --no-lock --no-cache)
+verify_inputs=(python3 -IB tests/production_restore_inputs.py)
+device="/dev/disk/by-uuid/${CLOUD_NVME_UUID:?}"
+mountpoint=/var/lib/docker/volumes/ee-nvme/_data
+test "$(docker volume inspect ee-nvme --format '{{.Driver}} {{.Mountpoint}} {{index .Options "device"}}')" = "local $mountpoint $device"
+test "$(findmnt -rn -M "$mountpoint" -o SOURCE,FSTYPE)" = "$device ext4"
+mount_device=$(findmnt -rn -M "$mountpoint" -o MAJ:MIN)
+test -n "$mount_device"
+test "$mount_device" != "$(findmnt -rn -M / -o MAJ:MIN)"
+available=$(docker exec "$runner" sh -ec '
+    awk -v match_device="$1" '\''$3 == match_device && $4 == "/CloudDrive/files" && $5 == "/source/files" && $6 ~ /^ro,/ { found=1 } END { exit !found }'\'' /proc/self/mountinfo
+    df -Pk /source/files | awk '\''END { printf "%.0f\n", $4 * 1024 }'\''
+' verify-nvme "$mount_device")
+[[ "$available" =~ ^[0-9]+$ ]]
+base="$HOME/.local/share/ee-clouddrive"
+test ! -L "$base"
+test -O "$base"
+test "$(stat -c %a "$base")" = 700
+exec {backup_fd}>>"$base/production/backup.lock"
+if ! flock -n "$backup_fd"; then
+    printf 'CloudDrive backup storage is in use. Retry the restore drill after the active job ends.\n' >&2
+    exit 1
+fi
+state=$(mktemp -d "$base/restore-drill-XXXXXXXX")
+project="ee-clouddrive-restore-$(basename "$state" | sed 's/^restore-drill-//' | tr 'A-Z' 'a-z')"
+qa="$base/production/qa/cloud-qa-b.json"
+test -O "$qa"
+test "$(stat -c %a "$qa")" = 600
+started=$(date +%s)
+fixture="CloudDriveRecoveryDrills/$project"
+printf '%s\n' "$fixture" > "$state/fixture-path"
+printf 'Restore project %s. NVMe fixture %s. Private evidence %s\n' "$project" "$fixture" "$state"
+
+if test "$mode" = --latest; then
+    "${backup[@]}" snapshots --tag verified --json | "${verify_inputs[@]}" receipt > "$state/receipt-id"
+    "${backup[@]}" dump "$(cat "$state/receipt-id")" /verified-recovery-set.json > "$state/receipt.json"
+    reference=$(python3 -IB -c 'import json,re,sys; r=json.load(sys.stdin)["reference"]; assert re.fullmatch(r"ee-\d{8}T\d{6}Z",r); print(r)' < "$state/receipt.json")
+else
+    reference=ee-20261229T012859Z
+fi
+"${backup[@]}" snapshots --tag "$reference" --json | "${verify_inputs[@]}" select "$state" "$mode" > "$state/snapshot-selection"
+read -r app_image database_snapshot file_snapshot deployment_snapshot < "$state/snapshot-selection"
+
+# Use the archived database and cache pins for new recovery sets.
+if test "$deployment_snapshot" != -; then
+    "${backup[@]}" dump "$deployment_snapshot" /deployment.tar |
+        tar --extract --to-stdout --file=- deploy/images.env deployment-info > "$state/deployment-images"
+    grep -Fxq "Application image $app_image" "$state/deployment-images"
+else
+    cat > "$state/deployment-images" <<'IMAGES'
+DB_IMAGE=mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
+CACHE_IMAGE=redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+IMAGES
+fi
+database_image=$(sed -nE 's/^DB_IMAGE=(mariadb:[[:alnum:]_.-]+@sha256:[a-f0-9]{64})$/\1/p' "$state/deployment-images")
+cache_image=$(sed -nE 's/^CACHE_IMAGE=(redis:[[:alnum:]_.-]+@sha256:[a-f0-9]{64})$/\1/p' "$state/deployment-images")
+[[ "$database_image" =~ ^mariadb:[a-zA-Z0-9_.-]+@sha256:[a-f0-9]{64}$ ]]
+[[ "$cache_image" =~ ^redis:[a-zA-Z0-9_.-]+@sha256:[a-f0-9]{64}$ ]]
+docker image inspect "$app_image" "$database_image" "$cache_image" >/dev/null
+database_bytes=$("${backup[@]}" stats --mode restore-size --json "$database_snapshot" |
+    python3 -IB -c 'import json,sys; print(int(json.load(sys.stdin)["total_size"]))')
+"${backup[@]}" ls --json "$file_snapshot" |
+    "${verify_inputs[@]}" scope "$state" "$available" "$database_bytes"
+
+for secret in database-root database-password cache-password cache.conf; do
+    "${backup[@]}" dump "$file_snapshot" "/recovery/$secret" > "$state/$secret"
+    test -s "$state/$secret"
+    # Docker mounts these inputs directly for non-root service users. The
+    # owner-only parent directory prevents access elsewhere on the host.
+    chmod 644 "$state/$secret"
+done
+"${backup[@]}" dump "$file_snapshot" "$(cat "$state/raw-path")" 2>> "$state/restore-errors.log" |
+    python3 -IB -c 'import hashlib,json,sys; sha=hashlib.sha256(); size=0
+while block:=sys.stdin.buffer.read(1024*1024):
+    sha.update(block); size+=len(block)
+assert size>0
+json.dump({"size":size,"sha256":sha.hexdigest()},sys.stdout)' > "$state/expected-raw.json"
+
+cat > "$state/recovery.env" <<ENV
+RESTORE_STATE=$state
+RESTORE_PROJECT=$project
+RESTORE_APP_IMAGE=$app_image
+RESTORE_DB_IMAGE=$database_image
+RESTORE_CACHE_IMAGE=$cache_image
+ENV
+compose=("$compose_binary" --project-name "$project" --env-file "$state/recovery.env" \
+         --file compose.recovery.yaml --file compose.recovery.nvme.yaml)
+test -z "$(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}}')"
+test -z "$(docker volume ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}')"
+test -z "$(docker network ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}')"
+
+# Create fresh rehearsal directories on the verified NVMe with a one-shot container.
+docker run --pull never --name "$project-nvme-prep" --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --pids-limit 32 --label io.ee.purpose=clouddrive-rehearsal-prep \
+    --mount type=volume,src=ee-nvme,dst=/nvme,volume-nocopy --entrypoint /bin/sh "$app_image" -ec '
+        awk -v dev="$1" '\''$3 == dev && $4 == "/" && $5 == "/nvme" { found=1 } END { exit !found }'\'' /proc/self/mountinfo
+        case "$2" in CloudDriveRecoveryDrills/ee-clouddrive-restore-*) ;; *) exit 1;; esac
+        case "$2" in */../*|*/./*|*//*|*/) exit 1;; esac
+        parent=/nvme/CloudDriveRecoveryDrills
+        test ! -L "$parent"
+        if ! test -d "$parent"; then mkdir -m 700 "$parent"; fi
+        test "$(stat -c %u:%a "$parent")" = 0:700
+        mkdir -m 700 "/nvme/$2"
+        mkdir -m 700 "/nvme/$2/html" "/nvme/$2/files" "/nvme/$2/database"
+    ' prepare "$mount_device" "$fixture"
+test "$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$project-nvme-prep")" = 'false 0'
+
+halt_clone() {
+    local result=$?
+    trap - EXIT
+    "${compose[@]}" stop || result=1
+    printf 'Private restore artifacts and all clone containers retained at %s\n' "$state"
+    exit "$result"
+}
+trap halt_clone EXIT
+"${compose[@]}" create seed db cache app
+seed_id=$("${compose[@]}" ps -aq seed)
+db_id=$("${compose[@]}" ps -aq db)
+app_id=$("${compose[@]}" ps -aq app)
+test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{.HostConfig.NetworkMode}}' "$seed_id")" = "$project none"
+
+assert_declared_mounts() {
+    local service_id=$1
+    shift
+    test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{len .HostConfig.PortBindings}}' "$service_id")" = "$project 0"
+    docker inspect --format '{{json .HostConfig.Mounts}}' "$service_id" | python3 -IB -c '
+import json,sys
+expected={target:sys.argv[1]+"/"+component for target,component in (value.split("=") for value in sys.argv[2:])}
+mounts=[mount for mount in json.load(sys.stdin) if mount["Type"]=="volume"]
+assert len(mounts)==len(expected) and all(mount["Source"]=="ee-nvme" and mount["VolumeOptions"].get("NoCopy")
+    and mount["VolumeOptions"].get("Subpath")==expected[mount["Target"]] for mount in mounts)
+' "$fixture" "$@"
+}
+assert_declared_mounts "$seed_id" /var/www/html=html /srv/clouddrive=files
+assert_declared_mounts "$db_id" /var/lib/mysql=database
+assert_declared_mounts "$app_id" /var/www/html=html /srv/clouddrive=files
+test "$(docker network inspect "${project}_isolated" --format '{{.Internal}}')" = true
+"${compose[@]}" up -d --no-recreate --wait seed db cache
+
+assert_mounted_fixture() {
+    docker exec "$1" sh -ec '
+        awk -v dev="$1" -v root="$2" -v target="$3" '\''$3 == dev && $4 == root && $5 == target { found=1 } END { exit !found }'\'' /proc/self/mountinfo
+    ' check-mount "$mount_device" "/$fixture/$2" "$3"
+}
+assert_mounted_fixture "$seed_id" html /var/www/html
+assert_mounted_fixture "$seed_id" files /srv/clouddrive
+assert_mounted_fixture "$db_id" database /var/lib/mysql
+
+"${compose[@]}" exec -T -u 0 seed sh -ec '
+    test -z "$(ls -A /var/www/html)"
+    test -z "$(ls -A /srv/clouddrive)"
+    mkdir /var/www/html/config /var/www/html/custom_apps /var/www/html/themes
+'
+restore_tree() {
+    if ! {
+        "${backup[@]}" dump --archive tar "$file_snapshot" "$1" |
+            "${compose[@]}" exec -T -u 0 seed tar --extract --numeric-owner --same-owner --same-permissions \
+                --keep-old-files --strip-components="$3" --directory="$2"
+    } 2>> "$state/restore-errors.log"; then
+        printf 'Archive extraction failed. See %s/restore-errors.log privately.\n' "$state" >&2
+        return 1
+    fi
+}
+restore_tree /source/files /srv/clouddrive 2
+for directory in config custom_apps; do
+    restore_tree "/source/html/$directory" "/var/www/html/$directory" 3
+done
+if test "$deployment_snapshot" != -; then
+    restore_tree /source/html/themes /var/www/html/themes 3
+fi
+"${compose[@]}" exec -T -u 0 seed sh -ec '
+    test -f /var/www/html/config/config.php
+    test -f /srv/clouddrive/.ncdata
+    cp -an /usr/src/nextcloud/. /var/www/html/
+    # Copying the image can apply its original directory ownership after the
+    # archive restore. Set clone data/config roots for the app afterward.
+    chown 33:33 /srv/clouddrive /var/www/html/config /var/www/html/custom_apps /var/www/html/.htaccess
+    chmod u+rwx /srv/clouddrive /var/www/html/config /var/www/html/custom_apps
+    test -f /var/www/html/version.php
+    test ! -e /var/www/html/config/zzz-recovery.config.php
+    umask 077
+    cat > /var/www/html/config/zzz-recovery.config.php
+    chown 33:33 /var/www/html/config/zzz-recovery.config.php
+' <<'PHP'
+<?php
+$CONFIG = [
+    'trusted_domains' => ['127.0.0.1:18881'],
+    'trusted_proxies' => [],
+    'overwritehost' => '127.0.0.1:18881',
+    'overwriteprotocol' => 'http',
+    'overwritecondaddr' => '',
+    'overwrite.cli.url' => 'http://127.0.0.1:18881',
+    'maintenance' => false,
+    'appstoreenabled' => false,
+    'updatechecker' => false,
+];
+PHP
+"${compose[@]}" exec -T -u 33:33 seed sh -ec '
+    test -w /var/www/html/config
+    test -r /var/www/html/config/config.php
+    test -w /srv/clouddrive
+    test -w /var/www/html/.htaccess
+'
+
+test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$db_id")" = "$project"
+if ! {
+    "${backup[@]}" dump "$database_snapshot" /database.sql |
+        "${compose[@]}" exec -T db sh -ec '
+            MYSQL_PWD="$(cat /run/secrets/database_root)"
+            export MYSQL_PWD
+            test "$(mariadb --user=root -N clouddrive -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")" = 0
+            mariadb --user=root clouddrive
+            count=$(mariadb --user=root -N clouddrive -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")
+            shares=$(mariadb --user=root -N clouddrive -e "SELECT COUNT(*) FROM oc_share")
+            test "$count" -gt 20
+            printf "{\"tables\":%s,\"archived_shares\":%s}\n" "$count" "$shares"
+        ' > "$state/database-scope.json"
+} 2>> "$state/restore-errors.log"; then
+    printf 'Database import failed. See %s/restore-errors.log privately.\n' "$state" >&2
+    exit 1
+fi
+flock -u "$backup_fd"
+exec {backup_fd}>&-
+"${compose[@]}" up -d --no-recreate --wait app
+assert_mounted_fixture "$app_id" html /var/www/html
+assert_mounted_fixture "$app_id" files /srv/clouddrive
+test "$(docker inspect --format '{{.Image}}' "$app_id")" = "$app_image"
+test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$app_id")" = "$project"
+test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$app_id")" = 0
+test "$(docker network inspect "${project}_isolated" --format '{{.Internal}}')" = true
+app_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$app_id")
+app_subnet=$(docker network inspect "${project}_isolated" --format '{{(index .IPAM.Config 0).Subnet}}')
+"${compose[@]}" exec -T -u www-data seed php -r 'require "/usr/src/nextcloud/version.php"; echo $OC_VersionString;' > "$state/image-version"
+if ! "${compose[@]}" exec -T -u www-data app php occ status --output=json > "$state/status.json"; then
+    printf 'The recovered application status check failed. See %s/status.json privately.\n' "$state" >&2
+    exit 1
+fi
+# The root .htaccess comes from the pristine image, so Nextcloud must rebuild
+# its generated friendly-URL rules for this clone before browser verification.
+"${compose[@]}" exec -T -u www-data app php occ maintenance:update:htaccess
+# The production QA account is normally disabled after tests. Enable only its copied account.
+"${compose[@]}" exec -T -u www-data app php occ user:enable cloud-qa-b >/dev/null
+
+browser="$HOME/VM_Bot/runtime/review/browser"
+test -x "$browser/bin/python"
+LD_LIBRARY_PATH="$browser/deps/usr/lib/x86_64-linux-gnu" "$browser/bin/python" -IB - \
+    "$state" "$qa" "$app_ip" "$app_subnet" <<'PY'
+import base64
+import hashlib
+import http.client
+import ipaddress
+import json
+from pathlib import Path
+import select
+import socket
+import socketserver
+import sys
+from threading import Thread
+import time
+from urllib.parse import quote, urlsplit
+from playwright.sync_api import sync_playwright
+
+directory, credentials = map(Path, sys.argv[1:3])
+app_ip = ipaddress.IPv4Address(sys.argv[3])
+app_subnet = ipaddress.IPv4Network(sys.argv[4])
+assert app_ip.is_private and app_ip in app_subnet
+assert credentials.is_file() and credentials.stat().st_mode & 0o077 == 0
+qa = json.loads(credentials.read_bytes())
+assert qa['username'] == 'cloud-qa-b'
+status = json.loads((directory / 'status.json').read_bytes())
+assert status['installed'] and not status['maintenance'] and not status['needsDbUpgrade']
+assert status['versionstring'] == (directory / 'image-version').read_text().strip()
+source = (directory / 'raw-path').read_text().strip()
+prefix = '/source/files/cloud-qa-b/files/'
+assert source.startswith(prefix)
+raw_path = '/remote.php/dav/files/cloud-qa-b/' + '/'.join(
+    quote(segment, safe='') for segment in source[len(prefix):].split('/')
+)
+auth = base64.b64encode(f'{qa["username"]}:{qa["password"]}'.encode()).decode('ascii')
+expected = json.loads((directory / 'expected-raw.json').read_bytes())
+wanted = expected['sha256']
+
+
+class LoopbackRelay(socketserver.BaseRequestHandler):
+    def handle(self):
+        # Docker intentionally does not publish ports for an internal network.
+        # This temporary user-space relay serves only the clone on loopback.
+        with socket.create_connection((str(app_ip), 80), timeout=10) as app:
+            self.request.settimeout(30)
+            app.settimeout(30)
+            peers = {self.request: app, app: self.request}
+            while ready := select.select(list(peers), [], [], 30)[0]:
+                for endpoint in ready:
+                    content = endpoint.recv(65536)
+                    if not content:
+                        return
+                    peers[endpoint].sendall(content)
+
+
+class LocalOnly(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def handle_error(self, _request, _client_address):
+        # The literal request and paths can contain test credentials.
+        pass
+
+
+relay = LocalOnly(('127.0.0.1', 18881), LoopbackRelay)
+Thread(target=relay.serve_forever, daemon=True).start()
+
+for attempt in range(30):
+    wire = http.client.HTTPConnection('127.0.0.1', 18881, timeout=10)
+    try:
+        wire.request('GET', '/status.php')
+        with wire.getresponse() as response:
+            if response.status == 200:
+                json.loads(response.read())
+                break
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+    finally:
+        wire.close()
+    time.sleep(1)
+else:
+    raise SystemExit('The isolated loopback instance did not respond.')
+
+wire = http.client.HTTPConnection('127.0.0.1', 18881, timeout=30)
+try:
+    wire.request('GET', raw_path, headers={'Authorization': 'Basic ' + auth})
+    sha = hashlib.sha256()
+    size = 0
+    with wire.getresponse() as response:
+        assert response.status == 200, f'Restored synthetic RAW returned HTTP {response.status}'
+        while block := response.read(1024*1024):
+            size += len(block)
+            assert size <= expected['size']
+            sha.update(block)
+finally:
+    wire.close()
+assert size == expected['size'] and sha.hexdigest() == wanted
+print(f'Restored synthetic RAW matched its snapshot SHA-256 across {size:,} bytes.', flush=True)
+
+url = 'http://127.0.0.1:18881'
+with sync_playwright() as api:
+    browser = api.chromium.launch(args=['--no-proxy-server'])
+    context = browser.new_context()
+    page = context.new_page()
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/')
+               and route.request.method != 'DELETE' else route.abort())
+    login_page = page.goto(url + '/login', wait_until='domcontentloaded')
+    assert login_page.status == 200, f'Clone login returned HTTP {login_page.status}'
+    page.locator('input[name=user]:visible').fill(qa['username'])
+    page.locator('input[type=password]:visible').fill(qa['password'])
+    with page.expect_response(lambda item: item.request.method == 'POST' and
+                              urlsplit(item.url).path == '/login') as submitted:
+        page.locator('form:has(input[type=password]:visible) button[type=submit]').click()
+    assert submitted.value.status in (302, 303), submitted.value.status
+    page.wait_for_url(lambda address: urlsplit(address).path.startswith('/apps/'), timeout=25000)
+    page.goto(url + '/apps/files/', wait_until='domcontentloaded')
+    assert 'Files' in page.title()
+    assert urlsplit(page.url).netloc == '127.0.0.1:18881'
+    context.close()
+    browser.close()
+print('Authenticated browser login and Files passed on the isolated clone.', flush=True)
+relay.shutdown()
+relay.server_close()
+with (directory / 'drill-result.json').open('x') as record:
+    scope = json.loads((directory / 'archive-scope.json').read_bytes())
+    database_scope = json.loads((directory / 'database-scope.json').read_bytes())
+    selection = json.loads((directory / 'snapshot-selection.json').read_bytes())
+    receipt = directory / 'receipt-id'
+    json.dump({'status': 'verified', 'reference': selection['reference'], 'snapshots': selection['snapshots'],
+               'receipt': receipt.read_text().strip() if receipt.exists() else None,
+               'nvme_fixture': (directory / 'fixture-path').read_text().strip(),
+               'nextcloud': status['versionstring'], 'raw_bytes': size, 'raw_sha256': wanted,
+               'browser_files': 'passed', 'archive_scope': scope, 'database_scope': database_scope}, record, indent=2)
+    record.write('\n')
+PY
+printf 'Verified isolated restore in %s seconds.\n' "$(( $(date +%s) - started ))"

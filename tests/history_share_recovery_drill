@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Create and restore an encrypted recovery point in two new internal Compose projects.
+set -euo pipefail
+set -o noclobber
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+test -x .tools/compose
+test -x .tools/restic
+test "$(df --output=avail -B1 / | tail -n1)" -ge 8000000000
+base="$HOME/.local/share/ee-clouddrive"
+test ! -L "$base"
+test -O "$base"
+test "$(stat -c %a "$base")" = 700
+state=$(mktemp -d "$base/history-share-drill-XXXXXXXX")
+suffix=$(basename "$state" | sed 's/^history-share-drill-//' | tr '[:upper:]' '[:lower:]')
+origin_project="ee-clouddrive-history-before-$suffix"
+restore_project="ee-clouddrive-history-after-$suffix"
+app_image=sha256:a67bfa4bfeca452cfe8897f5e4a5867bdfc6e3fc3443ecbfaa7a4d85abea86c7
+database_image=mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
+cache_image=redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+docker image inspect "$app_image" "$database_image" "$cache_image" >/dev/null
+
+for project in "$origin_project" "$restore_project"; do
+    test -z "$(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}}')"
+    test -z "$(docker volume ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}')"
+    test -z "$(docker network ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}')"
+done
+printf 'Source project %s\nRestore project %s\nPrivate evidence at %s\n' "$origin_project" "$restore_project" "$state"
+
+python3 -IB - "$state" <<'PY'
+import json
+from pathlib import Path
+import secrets
+import sys
+
+root = Path(sys.argv[1])
+for name in ('database-root', 'database-password', 'cache-password', 'restic-password', 'admin-password'):
+    with (root / name).open('x') as output:
+        output.write(secrets.token_hex(32) + '\n')
+cache = (root / 'cache-password').read_text().strip()
+with (root / 'cache.conf').open('x') as output:
+    output.write(f'protected-mode yes\nrequirepass {cache}\nsave ""\nappendonly no\n')
+for role in ('owner', 'reader', 'outsider'):
+    with (root / f'{role}.json').open('x') as output:
+        json.dump({'username': f'qa-recovery-{role}', 'password': secrets.token_urlsafe(40)}, output)
+PY
+# Service users read these mounts through an owner-only host directory.
+chmod 644 "$state/database-root" "$state/database-password" "$state/cache-password" "$state/cache.conf"
+cat > "$state/recovery.env" <<ENV
+RESTORE_STATE=$state
+RESTORE_APP_IMAGE=$app_image
+RESTORE_DB_IMAGE=$database_image
+RESTORE_CACHE_IMAGE=$cache_image
+ENV
+
+compose=(.tools/compose --env-file "$state/recovery.env" --file compose.recovery.yaml)
+source_stack=("${compose[@]}" --project-name "$origin_project")
+restored_stack=("${compose[@]}" --project-name "$restore_project")
+stop_drill() {
+    local result=$?
+    trap - EXIT
+    "${source_stack[@]}" stop || result=1
+    "${restored_stack[@]}" stop || result=1
+    printf 'Both private projects and all drill data retained at %s\n' "$state"
+    exit "$result"
+}
+trap stop_drill EXIT
+
+assert_isolated() {
+    local project=$1 service_id=$2 service=$3 network="${1}_isolated"
+    test -n "$service_id"
+    test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{len .HostConfig.PortBindings}}' "$service_id")" = "$project $service 0"
+    test "$(docker network inspect "$network" --format '{{.Internal}} {{index .Labels "com.docker.compose.project"}}')" = "true $project"
+}
+
+configure_endpoint() {
+    local container=$1 address=$2
+    docker exec --user www-data "$container" php occ config:system:set trusted_domains 0 --value="$address"
+    docker exec --user www-data "$container" php occ config:system:set overwrite.cli.url --value="http://$address"
+    docker exec --user www-data "$container" php occ maintenance:update:htaccess
+}
+
+wait_for_http() {
+    local address=$1 deadline=$((SECONDS + 45))
+    until curl --noproxy '*' --silent --max-time 2 --output /dev/null "http://$address/status.php"; do
+        test "$SECONDS" -lt "$deadline" || { printf 'Isolated Nextcloud did not start.\n' >&2; return 1; }
+        sleep 1
+    done
+}
+
+"${source_stack[@]}" up -d --wait seed db cache
+source_seed=$("${source_stack[@]}" ps -q seed)
+test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{.HostConfig.NetworkMode}}' "$source_seed")" = "$origin_project none"
+"${source_stack[@]}" exec -T -u 0 seed chown 33:33 /srv/clouddrive
+"${source_stack[@]}" up -d --wait app
+source_app=$("${source_stack[@]}" ps -q app)
+assert_isolated "$origin_project" "$source_app" app
+source_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$source_app")
+source_subnet=$(docker network inspect "${origin_project}_isolated" --format '{{(index .IPAM.Config 0).Subnet}}')
+wait_for_http "$source_ip"
+"${source_stack[@]}" exec -T --user www-data app sh -ec '
+    IFS= read -r bootstrap_password
+    exec php occ maintenance:install -n --admin-user=qa-drill-bootstrap --admin-pass="$bootstrap_password" \
+        --database=mysql --database-host=db --database-name=clouddrive --database-user=clouddrive \
+        --database-pass="$(cat /run/secrets/database_password)" --data-dir=/srv/clouddrive
+' < "$state/admin-password"
+configure_endpoint "$source_app" "$source_ip"
+"${source_stack[@]}" exec -T --user www-data app php occ config:system:set skeletondirectory --value=''
+"${source_stack[@]}" exec -T --user www-data app php occ config:system:set appstoreenabled --type=boolean --value=false
+"${source_stack[@]}" exec -T --user www-data app php occ config:system:set updatechecker --type=boolean --value=false
+"${source_stack[@]}" exec -T --user www-data app php occ config:app:set core \
+    shareapi_allow_federation_on_public_shares --type=boolean --value=false
+
+python3 -BEs tests/history_share_recovery.py prepare "$state" "$source_ip" "$source_subnet" "$source_app"
+"${source_stack[@]}" stop app
+test "$(docker inspect --format '{{.State.Running}}' "$source_app")" = false
+mkdir "$state/capture" "$state/recovered"
+"${source_stack[@]}" exec -T db sh -ec '
+    MYSQL_PWD=$(cat /run/secrets/database_password)
+    export MYSQL_PWD
+    exec mariadb-dump --user=clouddrive --single-transaction --quick --skip-lock-tables --skip-add-drop-table clouddrive
+' > "$state/capture/database.sql"
+"${source_stack[@]}" exec -T -u 0 seed tar -czf - -C /srv/clouddrive . > "$state/capture/files.tar.gz"
+"${source_stack[@]}" exec -T -u 0 seed tar -czf - -C /var/www/html config custom_apps .htaccess > "$state/capture/application.tar.gz"
+"${source_stack[@]}" stop
+
+restic=("$PWD/.tools/restic" --no-cache --repo "$state/encrypted" --password-file "$state/restic-password")
+"${restic[@]}" init
+(
+    cd -- "$state/capture"
+    "${restic[@]}" backup --tag history-share-recovery database.sql files.tar.gz application.tar.gz
+)
+"${restic[@]}" check --read-data
+"${restic[@]}" restore latest --target "$state/recovered" --verify --overwrite never
+recovered="$state/recovered"
+if ! test -f "$recovered/database.sql"; then
+    recovered="$recovered$state/capture"
+fi
+for artifact in database.sql files.tar.gz application.tar.gz; do
+    test -s "$recovered/$artifact"
+    cmp -s "$state/capture/$artifact" "$recovered/$artifact"
+done
+"${restic[@]}" snapshots --json > "$state/snapshot.json"
+
+"${restored_stack[@]}" up -d --wait seed db cache
+restored_seed=$("${restored_stack[@]}" ps -q seed)
+test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{.HostConfig.NetworkMode}}' "$restored_seed")" = "$restore_project none"
+for volume in restored-html restored-files restored-db; do
+    test "$(docker volume inspect "${restore_project}_$volume" --format '{{index .Labels "com.docker.compose.project"}}')" = "$restore_project"
+done
+"${restored_stack[@]}" exec -T -u 0 seed sh -ec 'test -z "$(ls -A /var/www/html)"; test -z "$(ls -A /srv/clouddrive)"'
+"${restored_stack[@]}" exec -T -u 0 seed tar -xzf - --keep-old-files --numeric-owner -C /srv/clouddrive < "$recovered/files.tar.gz"
+"${restored_stack[@]}" exec -T -u 0 seed tar -xzf - --keep-old-files --numeric-owner -C /var/www/html < "$recovered/application.tar.gz"
+"${restored_stack[@]}" exec -T -u 0 seed sh -ec '
+    test -f /srv/clouddrive/.ncdata
+    test -f /var/www/html/config/config.php
+    cp -an /usr/src/nextcloud/. /var/www/html/
+    chown 33:33 /srv/clouddrive /var/www/html/config /var/www/html/custom_apps /var/www/html/.htaccess
+    chmod u+rwx /srv/clouddrive /var/www/html/config /var/www/html/custom_apps
+'
+"${restored_stack[@]}" exec -T db sh -ec '
+    MYSQL_PWD=$(cat /run/secrets/database_root)
+    export MYSQL_PWD
+    mariadb --user=root clouddrive
+    count=$(mariadb --user=root -N clouddrive -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()")
+    test "$count" -gt 20
+    printf "Recovered %s database tables.\n" "$count"
+' < "$recovered/database.sql"
+"${restored_stack[@]}" up -d --wait app
+restored_app=$("${restored_stack[@]}" ps -q app)
+assert_isolated "$restore_project" "$restored_app" app
+restored_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$restored_app")
+restored_subnet=$(docker network inspect "${restore_project}_isolated" --format '{{(index .IPAM.Config 0).Subnet}}')
+wait_for_http "$restored_ip"
+configure_endpoint "$restored_app" "$restored_ip"
+"${restored_stack[@]}" exec -T --user www-data app php occ status --output=json > "$state/restored-status.json"
+test "$(docker inspect --format '{{.State.Running}}' "$source_app")" = false
+python3 -BEs tests/history_share_recovery.py verify "$state" "$restored_ip" "$restored_subnet"

@@ -1,0 +1,141 @@
+.ee-nas-status {
+    max-width: 68rem;
+    min-width: 0;
+    color: var(--color-main-text);
+}
+
+.ee-nas-status .ee-nas-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+}
+
+.ee-nas-status .ee-nas-snapshot-time,
+.ee-nas-status .ee-nas-detail,
+.ee-nas-status .ee-nas-unavailable {
+    color: var(--color-text-maxcontrast, var(--color-main-text));
+}
+
+.ee-nas-status .ee-nas-notice {
+    margin-block: 0.75rem;
+    padding: 0.55rem 0.9rem;
+    border-inline-start: 3px solid var(--color-warning, var(--color-primary-element));
+    background: var(--color-background-hover);
+}
+
+.ee-nas-status .ee-nas-metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: 0.75rem;
+    margin-block: 1.1rem 1.5rem;
+}
+
+.ee-nas-status .ee-nas-card {
+    min-width: 0;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--border-radius-large, 12px);
+    background: var(--color-main-background);
+}
+
+.ee-nas-status .ee-nas-card h3 {
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 600;
+}
+
+.ee-nas-status .ee-nas-card p {
+    margin: 0.35rem 0 0;
+}
+
+.ee-nas-status .ee-nas-metric-value {
+    font-size: clamp(1rem, 3vw, 1.45rem);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.ee-nas-status .ee-nas-unavailable {
+    font-size: 1rem;
+    font-weight: 500;
+}
+
+.ee-nas-status .ee-nas-table-section {
+    margin-block: 1.5rem;
+    min-width: 0;
+}
+
+.ee-nas-status .ee-nas-table-section h3 {
+    margin: 0;
+}
+
+.ee-nas-status .ee-nas-backup-history {
+    margin: 0.6rem 0 0;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--color-border);
+    border-radius: var(--border-radius-large, 12px);
+}
+
+.ee-nas-status .ee-nas-backup-history li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.3rem 1rem;
+    padding: 0.55rem 0.7rem;
+}
+
+.ee-nas-status .ee-nas-backup-history li + li {
+    border-block-start: 1px solid var(--color-border);
+}
+
+.ee-nas-status .ee-nas-backup-history time {
+    color: var(--color-text-maxcontrast, var(--color-main-text));
+    font-variant-numeric: tabular-nums;
+}
+
+.ee-nas-status .ee-nas-table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+    margin-block: 0.6rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--border-radius-large, 12px);
+}
+
+.ee-nas-status .ee-nas-table-scroll:focus-visible {
+    outline: 2px solid var(--color-primary-element);
+    outline-offset: 2px;
+}
+
+.ee-nas-status table {
+    width: 100%;
+    min-width: 24rem;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+}
+
+.ee-nas-status thead {
+    background: var(--color-background-hover);
+}
+
+.ee-nas-status th,
+.ee-nas-status td {
+    padding: 0.55rem 0.7rem;
+    border-block-end: 1px solid var(--color-border);
+    text-align: start;
+}
+
+.ee-nas-status tbody tr:last-child > * {
+    border-block-end: 0;
+}
+
+.ee-nas-status .ee-nas-flag {
+    display: inline-block;
+    padding: 0.08rem 0.4rem;
+    margin-inline-start: 0.35rem;
+    border: 1px solid var(--color-warning, var(--color-border));
+    border-radius: 1rem;
+    font-size: 0.85rem;
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect private CloudDrive NAS status
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/downloads/CloudDrive
+ExecStartPre=%h/downloads/CloudDrive/deploy/backup_production --recover
+ExecStart=/usr/bin/python3 -IB %h/downloads/CloudDrive/deploy/publish_status.py
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStartSec=85

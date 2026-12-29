@@ -1,0 +1,120 @@
+x-app-environment: &app-environment
+  MYSQL_HOST: db
+  MYSQL_DATABASE: clouddrive
+  MYSQL_USER: clouddrive
+  MYSQL_PASSWORD_FILE: /run/secrets/database_password
+  REDIS_HOST: cache
+  REDIS_HOST_PASSWORD_FILE: /run/secrets/cache_password
+  NEXTCLOUD_DATA_DIR: /srv/clouddrive
+  NEXTCLOUD_TRUSTED_DOMAINS: ${CLOUD_HOST:?}
+  PHP_MEMORY_LIMIT: 768M
+  PHP_UPLOAD_LIMIT: 1G
+  PHP_OPCACHE_MEMORY_CONSUMPTION: 192
+  APACHE_BODY_LIMIT: "1100000000"
+  OVERWRITECLIURL: ${CLOUD_URL:?}
+  NEXTCLOUD_INIT_HTACCESS: "true"
+
+x-logging: &bounded-logs
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  db:
+    image: ${DB_IMAGE:?}
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: clouddrive
+      MARIADB_USER: clouddrive
+      MARIADB_PASSWORD_FILE: /run/secrets/database_password
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/database_root
+    command: ["--transaction-isolation=READ-COMMITTED", "--binlog-format=ROW", "--innodb-buffer-pool-size=512M", "--max-connections=80"]
+    secrets: [database_password, database_root]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 4s
+      retries: 15
+      start_period: 40s
+    mem_limit: 2g
+    pids_limit: 160
+    logging: *bounded-logs
+
+  cache:
+    image: ${CACHE_IMAGE:?}
+    restart: unless-stopped
+    command: ["redis-server", "/run/secrets/cache_config"]
+    secrets: [cache_config, cache_password]
+    tmpfs:
+      - /data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/cache_password) redis-cli ping | grep -qx PONG"]
+      interval: 15s
+      timeout: 3s
+      retries: 6
+    mem_limit: 512m
+    pids_limit: 40
+    logging: *bounded-logs
+
+  app:
+    image: ${APP_IMAGE:?}
+    restart: unless-stopped
+    environment:
+      <<: *app-environment
+      NEXTCLOUD_ADMIN_USER: clouddrive-admin
+      NEXTCLOUD_ADMIN_PASSWORD_FILE: /run/secrets/admin_bootstrap
+    secrets: [database_password, cache_password, admin_bootstrap]
+    volumes:
+      - ./deploy/transfer.ini:/usr/local/etc/php/conf.d/zzz-ee-transfer.ini:ro
+      - ./deploy/prefork.conf:/etc/apache2/mods-enabled/mpm_prefork.conf:ro
+      - ./deploy/apache-access.conf:/etc/apache2/conf-enabled/000-cloud-access.conf:ro
+    networks:
+      backend: {}
+      frontend:
+        ipv4_address: ${APP_IP:?}
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    stop_grace_period: 65s
+    mem_limit: 5g
+    pids_limit: 168
+    logging: *bounded-logs
+
+  cron:
+    image: ${APP_IMAGE:?}
+    restart: unless-stopped
+    entrypoint: /cron.sh
+    environment: *app-environment
+    secrets: [database_password, cache_password]
+    volumes:
+      - ./deploy/transfer.ini:/usr/local/etc/php/conf.d/zzz-ee-transfer.ini:ro
+    networks: [backend, frontend]
+    depends_on: [app]
+    mem_limit: 1536m
+    pids_limit: 64
+    logging: *bounded-logs
+
+networks:
+  backend:
+    internal: true
+  frontend:
+    ipam:
+      config:
+        - subnet: ${FRONT_SUBNET:?}
+
+secrets:
+  database_password:
+    file: ${CLOUD_STATE:?}/database-password
+  database_root:
+    file: ${CLOUD_STATE:?}/database-root
+  cache_password:
+    file: ${CLOUD_STATE:?}/cache-password
+  cache_config:
+    file: ${CLOUD_STATE:?}/cache.conf
+  admin_bootstrap:
+    file: ${CLOUD_STATE:?}/admin-bootstrap

@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Copy one recovery set to an owner-approved and already-mounted local disk.
+set -euo pipefail
+umask 077
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+if (( $# < 4 || $# > 5 )) || [[ ${5:-} != '' && ${5:-} != --initialize ]]; then
+    fail "Usage: $0 MOUNTPOINT FILESYSTEM_UUID PASSWORD_FILE RECOVERY_REFERENCE [--initialize]"
+fi
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+state="$HOME/.local/share/ee-clouddrive/production"
+source "$state/operator.env"
+test "$(hostname -s)" = "${CLOUD_NAS_HOSTNAME:?}"
+source_password="$state/backup-repository-password"
+vault_uuid=${CLOUD_BACKUP_UUID:?}
+target=$1
+target_uuid=$2
+dest_password=$3
+reference=$4
+[[ $reference =~ ^ee-[0-9]{8}T[0-9]{6}Z$ ]] || fail 'Use the exact verified recovery-set tag.'
+[[ $target_uuid =~ ^[[:xdigit:]-]+$ ]] || fail 'Use the approved filesystem UUID.'
+[[ $target == /* && $target != *','* && $target == "$(realpath -e -- "$target")" ]] ||
+    fail 'Use the canonical mounted path.'
+[[ $dest_password == /* && $dest_password != *','* && $dest_password == "$(realpath -e -- "$dest_password")" ]] ||
+    fail 'Use the canonical destination password file path.'
+target_device=$(realpath -e -- "/dev/disk/by-uuid/$target_uuid")
+[[ -b $target_device ]] || fail 'The selected filesystem device is unavailable.'
+target_id=$(lsblk -dnro MAJ:MIN -- "$target_device")
+[[ $(findmnt -nro MAJ:MIN --mountpoint "$target") == "$target_id" &&
+   $(findmnt -nro FSROOT --mountpoint "$target") == / ]] ||
+    fail 'The selected path must mount the selected filesystem directly.'
+[[ $(findmnt -nro OPTIONS --mountpoint "$target") =~ ^rw(,|$) ]] || fail 'The destination must be writable.'
+
+disks() {
+    lsblk -snr -o MAJ:MIN,TYPE -- "$1" | awk '$2 == "disk" {print $1}'
+}
+
+target_disk=$(disks "$target_device")
+[[ $target_disk =~ ^[0-9]+:[0-9]+$ ]] || fail 'Select a filesystem on one separate physical drive.'
+target_whole_device=$(realpath -e -- "/dev/block/$target_disk")
+if [[ $(lsblk -dno MODEL -- "$target_whole_device") == *"Samsung SSD 870"* ]]; then
+    fail 'The Samsung Windows drive is reserved.'
+fi
+for volume in ee-ssd ee-nvme ee-archive; do
+    existing_device=$(docker volume inspect "$volume" --format '{{index .Options "device"}}')
+    [[ $(disks "$(realpath -e -- "$existing_device")") != "$target_disk" ]] ||
+        fail 'Select a drive separate from the existing NAS volumes.'
+done
+[[ $(disks "$(findmnt -nro SOURCE --mountpoint /)") != "$target_disk" ]] ||
+    fail 'Select a drive separate from the NAS system volume.'
+[[ $(docker volume inspect ee-ssd --format '{{index .Options "device"}}') == "/dev/disk/by-uuid/$vault_uuid" ]] ||
+    fail 'The primary backup volume identity changed.'
+
+for password in "$source_password" "$dest_password"; do
+    [[ -O $password && -f $password && ! -L $password && $(stat -c %a -- "$password") == 600 ]] ||
+        fail 'Both password files must be regular owner-only files.'
+    [[ $(stat -c %d -- "$password") != "$(stat -c %d -- "$target")" ]] ||
+        fail 'Store the backup passwords separately from the portable disk.'
+done
+python3 -IB - "$source_password" "$dest_password" <<'PY' || fail 'Use a distinct, non-empty password for each repository.'
+from pathlib import Path
+import sys
+source, destination = [Path(name).read_bytes().strip() for name in sys.argv[1:]]
+sys.exit(not (source and destination and source != destination))
+PY
+
+exec 8>>"$state/backup.lock"
+flock -ns 8 || fail 'The primary repository is busy. Retry after the backup window.'
+
+base="$target/CloudDrivePortable"
+repository="$base/repository"
+if [[ ${5:-} == --initialize && ! -e $base ]]; then
+    mkdir -m 700 -- "$base"
+fi
+[[ -d $base && ! -L $base && -O $base && $(stat -c %a -- "$base") == 700 &&
+   $(stat -c %d -- "$base") == "$(stat -c %d -- "$target")" ]] ||
+    fail 'Expected an owner-private directory on the approved filesystem.'
+lock="$base/copy.lock"
+[[ ! -L $lock && ( ! -e $lock || ( -f $lock && -O $lock ) ) ]] || fail 'Unsafe destination lock path.'
+exec 9>>"$lock"
+flock -n 9 || fail 'Another job is using the portable repository.'
+
+initialize=()
+if [[ ${5:-} == --initialize ]]; then
+    if [[ ! -e $repository ]]; then
+        mkdir -m 700 -- "$repository"
+    fi
+    [[ -d $repository && ! -L $repository && -z $(find "$repository" -mindepth 1 -maxdepth 1 -print -quit) ]] ||
+        fail 'Initialization requires an empty repository directory.'
+    initialize=(--initialize)
+fi
+[[ -d $repository && ! -L $repository && -O $repository && $(stat -c %a -- "$repository") == 700 &&
+   $(stat -c %d -- "$repository") == "$(stat -c %d -- "$target")" ]] ||
+    fail 'Expected a private repository directory on the approved filesystem.'
+
+runner="ee-clouddrive-portable-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+docker create --name "$runner" --pull never --label io.ee.purpose=clouddrive-portable-recovery \
+    --network none --read-only --security-opt no-new-privileges --cap-drop ALL --cap-add DAC_OVERRIDE \
+    --tmpfs /tmp:size=512m,mode=1777,nosuid,nodev --memory 2g --pids-limit 100 --env GOMAXPROCS=4 \
+    --mount type=volume,src=ee-ssd,dst=/primary,volume-subpath=CloudDriveBackup/repository,readonly,volume-nocopy \
+    --mount "type=bind,src=$repository,dst=/portable" \
+    --mount "type=bind,src=$source_password,dst=/run/secrets/source,readonly" \
+    --mount "type=bind,src=$dest_password,dst=/run/secrets/destination,readonly" \
+    --entrypoint /bin/sleep restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a \
+    2147483647 >/dev/null
+trap 'docker stop "$runner" >/dev/null' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+docker start "$runner" >/dev/null
+[[ $(docker exec "$runner" stat -c %d /portable) == "$(stat -c %r -- "$target_device")" &&
+   $(docker exec "$runner" stat -c %d /primary) == "$(stat -L -c %r "/dev/disk/by-uuid/$vault_uuid")" ]] ||
+    fail 'The offline runner could not confirm both backup filesystems.'
+
+python3 -IB portable_recovery.py copy --container "$runner" --reference "$reference" \
+    --source /primary --source-password-file /run/secrets/source \
+    --repository /portable --password-file /run/secrets/destination "${initialize[@]}"

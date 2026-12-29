@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Start the offline, read-only-source backup service after explicit vault setup.
+set -euo pipefail
+umask 077
+state="$HOME/.local/share/ee-clouddrive/production"
+source "$state/operator.env"
+test "$(hostname -s)" = "${CLOUD_NAS_HOSTNAME:?}"
+runner=ee-clouddrive-backup
+
+test "$(docker volume inspect ee-ssd --format '{{index .Options "device"}}')" = "/dev/disk/by-uuid/${CLOUD_BACKUP_UUID:?}"
+test -O "$state/backup-repository-password"
+test "$(stat -c %a "$state/backup-repository-password")" = 600
+
+if ! docker inspect "$runner" >/dev/null 2>&1; then
+    docker create --name "$runner" --label io.ee.purpose=clouddrive-backup --network none --read-only \
+        --restart unless-stopped --security-opt no-new-privileges --cap-drop ALL --cap-add DAC_READ_SEARCH \
+        --tmpfs /tmp:size=512m,mode=1777,nosuid,nodev --memory 2g --pids-limit 100 \
+        --env RESTIC_REPOSITORY=/vault --env RESTIC_PASSWORD_FILE=/run/secrets/repository-password \
+        --env RESTIC_CACHE_DIR=/tmp/restic --env GOMAXPROCS=4 \
+        --mount type=volume,src=ee-ssd,dst=/vault,volume-subpath=CloudDriveBackup/repository,volume-nocopy \
+        --mount type=volume,src=ee-nvme,dst=/source/files,volume-subpath=CloudDrive/files,readonly,volume-nocopy \
+        --mount type=volume,src=ee-nvme,dst=/source/html,volume-subpath=CloudDrive/html,readonly,volume-nocopy \
+        --mount "type=bind,src=$state/backup-repository-password,dst=/run/secrets/repository-password,readonly" \
+        --mount "type=bind,src=$state/database-password,dst=/recovery/database-password,readonly" \
+        --mount "type=bind,src=$state/database-root,dst=/recovery/database-root,readonly" \
+        --mount "type=bind,src=$state/cache-password,dst=/recovery/cache-password,readonly" \
+        --mount "type=bind,src=$state/cache.conf,dst=/recovery/cache.conf,readonly" \
+        --mount "type=bind,src=$state/tls/server.key,dst=/recovery/tls-server.key,readonly" \
+        --mount "type=bind,src=$state/tls/server.crt,dst=/recovery/tls-server.crt,readonly" \
+        --mount "type=bind,src=$state/ca/root.crt,dst=/recovery/ca-root.crt,readonly" \
+        --entrypoint /bin/sleep restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a \
+        2147483647 >/dev/null
+fi
+test "$(docker inspect --format '{{index .Config.Labels "io.ee.purpose"}} {{.HostConfig.NetworkMode}}' "$runner")" = 'clouddrive-backup none'
+docker start "$runner" >/dev/null
+docker exec "$runner" sh -ec '
+    grep -q " /CloudDriveBackup/repository /vault " /proc/self/mountinfo
+    grep -q " /CloudDrive/files /source/files ro," /proc/self/mountinfo
+    grep -q " /CloudDrive/html /source/html ro," /proc/self/mountinfo
+    command -v restic
+    df -BG /vault
+'

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+profile="${1:-}"
+case "$profile" in stage|production) ;; *) exit 2 ;; esac
+occ=(deploy/cloud "$profile" exec -T -u www-data app php occ)
+deploy/cloud "$profile" exec -T app test -x /usr/bin/ffmpeg
+enabled() {
+    "${occ[@]}" app:list --output=json |
+        python3 -IB -c 'import json,sys; d=json.load(sys.stdin); sys.exit(sys.argv[1] not in d["enabled"])' "$1"
+}
+for app in memories camerarawpreviews music; do
+    if ! enabled "$app"; then "${occ[@]}" app:install "$app"; fi
+done
+"${occ[@]}" config:system:set memories.exiftool --value=
+"${occ[@]}" config:system:set memories.exiftool_no_local --type=boolean --value=true
+"${occ[@]}" config:system:set memories.vips.path --value=/usr/bin/vips
+"${occ[@]}" config:system:set memories.vips.direct --type=boolean --value=true
+"${occ[@]}" config:system:set memories.vips.raw.enabled --type=boolean --value=true
+"${occ[@]}" config:system:set memories.vod.ffmpeg --value=/usr/bin/ffmpeg
+"${occ[@]}" config:system:set memories.vod.ffprobe --value=/usr/bin/ffprobe
+"${occ[@]}" config:system:set memories.vod.disable --type=boolean --value=false
+"${occ[@]}" config:system:set preview_ffmpeg_path --value=/usr/bin/ffmpeg
+index=0
+for provider in PNG JPEG GIF BMP XBitmap Krita WebP MarkDown TXT OpenDocument Movie HEIC; do
+    "${occ[@]}" config:system:set enabledPreviewProviders "$index" --value="OC\\Preview\\$provider"
+    index=$((index+1))
+done
+if ! enabled previewgenerator; then
+    "${occ[@]}" app:install previewgenerator
+fi
+"${occ[@]}" config:app:set previewgenerator squareSizes --value='256 1024'
+"${occ[@]}" config:app:set previewgenerator widthSizes --value='256 1024'
+"${occ[@]}" config:app:set previewgenerator heightSizes --value='256 1024'

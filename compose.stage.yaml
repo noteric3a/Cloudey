@@ -1,0 +1,19 @@
+services:
+  db:
+    volumes:
+      - test-db:/var/lib/mysql
+  app:
+    volumes:
+      - test-html:/var/www/html
+      - test-files:/srv/clouddrive
+    ports:
+      - "127.0.0.1:18880:80"
+  cron:
+    volumes:
+      - test-html:/var/www/html
+      - test-files:/srv/clouddrive
+
+volumes:
+  test-db:
+  test-html:
+  test-files:

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -lt 2 ]]; then
+    printf '%s\n' 'Usage: deploy/cloud stage|production compose-arguments' >&2
+    exit 2
+fi
+profile=$1
+shift
+case "$profile" in
+    stage|production) ;;
+    *) exit 2 ;;
+esac
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+runtime="$HOME/.local/share/ee-clouddrive/$profile/runtime.env"
+if [[ ! -r "$runtime" ]]; then
+    printf 'Initialize the profile with python3 deploy/init_state.py %s\n' "$profile" >&2
+    exit 1
+fi
+if [[ -x .tools/compose ]]; then
+    compose=(./.tools/compose)
+else
+    compose=(docker compose)
+fi
+exec "${compose[@]}" --project-name "ee-clouddrive-$profile" \
+    --env-file deploy/images.env --env-file "$runtime" \
+    --file compose.yaml --file "compose.$profile.yaml" --file compose.admin.yaml --file compose.transfers.yaml "$@"

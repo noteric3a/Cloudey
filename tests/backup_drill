@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Exercise encrypted backup and database recovery using only the loopback staging stack.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+test -x .tools/restic
+test "$(df -B1 / | awk 'NR==2 {print $4}')" -gt 18000000000
+stage="$HOME/.local/share/ee-clouddrive/stage"
+run="$(mktemp -d "$stage/recovery-drill.XXXXXXXX")"
+test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' ee-clouddrive-stage-app-1)" = ee-clouddrive-stage
+test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' ee-clouddrive-stage-db-1)" = ee-clouddrive-stage
+docker inspect -f '{{range .Mounts}}{{if eq .Destination "/srv/clouddrive"}}{{.Name}}{{end}}{{end}}' ee-clouddrive-stage-app-1 |
+    grep -Fxq ee-clouddrive-stage_test-files
+
+occ=(deploy/cloud stage exec -T -u www-data app php occ)
+restore_normal_mode() {
+    "${occ[@]}" maintenance:mode --off || true
+    deploy/cloud stage start cron || true
+}
+
+trap restore_normal_mode EXIT
+deploy/cloud stage stop cron
+"${occ[@]}" maintenance:mode --on
+mkdir -m700 "$run/source" "$run/source/data" "$run/source/config" "$run/restored"
+deploy/cloud stage exec -T db sh -ec '
+    MYSQL_PWD="$(cat /run/secrets/database_password)"
+    export MYSQL_PWD
+    exec mariadb-dump --user=clouddrive --single-transaction --quick --skip-lock-tables clouddrive
+' > "$run/source/database.sql"
+test -s "$run/source/database.sql"
+docker cp ee-clouddrive-stage-app-1:/srv/clouddrive/. "$run/source/data"
+docker cp ee-clouddrive-stage-app-1:/var/www/html/config/. "$run/source/config"
+"${occ[@]}" maintenance:mode --off
+deploy/cloud stage start cron
+trap - EXIT
+
+openssl rand -hex 32 > "$run/repository-password"
+export RESTIC_PASSWORD_FILE="$run/repository-password"
+export RESTIC_REPOSITORY="$run/encrypted"
+restic="$PWD/.tools/restic"
+"$restic" init
+(
+    cd "$run/source"
+    "$restic" backup --tag isolated-stage-restore database.sql config data
+)
+"$restic" check --read-data
+"$restic" restore latest --target "$run/restored" --verify
+
+python3 -IB - "$run" <<'PY'
+from pathlib import Path
+import hashlib
+import os
+import sys
+
+run = Path(sys.argv[1])
+def manifest(root):
+    files = {}
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            files[str(path.relative_to(root))] = ("link", os.readlink(path))
+        elif path.is_file():
+            with path.open("rb") as stream:
+                files[str(path.relative_to(root))] = ("file", hashlib.file_digest(stream, "sha256").hexdigest())
+    return files
+
+recovered = run / "restored"
+if not (recovered / "database.sql").is_file():
+    recovered /= str((run / "source")).lstrip("/")
+assert (recovered / "database.sql").is_file(), "Unexpected restic restore path"
+before = manifest(run / "source")
+after = manifest(recovered)
+assert before and before == after, "Recovered file tree does not match the staged backup"
+print("Verified database dump, configuration and", len(after), "files and symlinks after decrypting.")
+with (run / "restore-location").open("x") as stream:
+    stream.write(str(recovered / "database.sql") + "\n")
+PY
+
+name="recovery_$(openssl rand -hex 5)"
+dump="$(cat "$run/restore-location")"
+deploy/cloud stage exec -T db sh -ec '
+    MYSQL_PWD="$(cat /run/secrets/database_root)"
+    export MYSQL_PWD
+    db=$1
+    case "$db" in recovery_[0-9a-f]*) ;; *) exit 1 ;; esac
+    mariadb --user=root -e "CREATE DATABASE \`$db\`"
+    mariadb --user=root "$db"
+    count="$(mariadb --user=root -N "$db" -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()")"
+    test "$count" -gt 20
+    printf "Restored %s tables into a separate staging schema.\n" "$count"
+' restore "$name" < "$dump"
+printf 'Recovery evidence retained at %s\n' "$run"

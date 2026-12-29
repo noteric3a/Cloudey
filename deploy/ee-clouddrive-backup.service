@@ -1,0 +1,12 @@
+[Unit]
+Description=Consistent encrypted CloudDrive backup
+After=ee-clouddrive-status.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/downloads/CloudDrive
+ExecStart=%h/downloads/CloudDrive/deploy/backup_production
+ExecStopPost=%h/downloads/CloudDrive/deploy/backup_production --recover
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStartSec=6h

@@ -1,0 +1,28 @@
+diff --git a/src/components/NcActions/NcActions.vue b/src/components/NcActions/NcActions.vue
+--- a/src/components/NcActions/NcActions.vue
++++ b/src/components/NcActions/NcActions.vue
+@@ -2015,12 +2015,18 @@ export default {
+ 		// If we completely re-render the children
+ 		// we need to focus the first action again
+ 		// Mostly used when clicking a menu item
+ 		this.$nextTick(() => {
+-			if (this.opened && this.$refs.menu) {
+-				this.resizePopover()
+-				const isAnyActive = this.$refs.menu.querySelector('li.active') || []
+-				if (isAnyActive.length === 0) {
+-					this.focusFirstAction()
+-				}
++			const menu = this.$refs.menu
++			if (!this.opened || !menu) {
++				return
++			}
++
++			this.resizePopover()
++			// An action may have already handed focus to a control outside the menu.
++			const { activeElement, body } = menu.ownerDocument
++			const trigger = this.$refs.triggerButton?.$el
++			const needsMenuFocus = activeElement === body || menu.contains(activeElement) || trigger?.contains(activeElement)
++			if (needsMenuFocus && !menu.querySelector('li.active')) {
++				this.focusFirstAction()
+ 			}
+ 		})

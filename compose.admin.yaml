@@ -1,0 +1,15 @@
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ./apps/ee_nas_status
+        target: /var/www/html/custom_apps/ee_nas_status
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CLOUD_STATE:?}/dashboard
+        target: /run/clouddrive-status
+        read_only: true
+        bind:
+          create_host_path: false

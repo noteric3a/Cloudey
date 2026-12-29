@@ -1,0 +1,34 @@
+# Put each persistent clone mount on its own private, verified rehearsal subpath.
+services:
+  seed:
+    volumes: !override
+      - &rehearsal-html
+        type: volume
+        source: rehearsal-nvme
+        target: /var/www/html
+        volume:
+          nocopy: true
+          subpath: CloudDriveRecoveryDrills/${RESTORE_PROJECT:?}/html
+      - &rehearsal-data
+        type: volume
+        source: rehearsal-nvme
+        target: /srv/clouddrive
+        volume:
+          nocopy: true
+          subpath: CloudDriveRecoveryDrills/${RESTORE_PROJECT:?}/files
+  app:
+    volumes: !override
+      - *rehearsal-html
+      - *rehearsal-data
+  db:
+    volumes: !override
+      - type: volume
+        source: rehearsal-nvme
+        target: /var/lib/mysql
+        volume:
+          nocopy: true
+          subpath: CloudDriveRecoveryDrills/${RESTORE_PROJECT:?}/database
+volumes: !override
+  rehearsal-nvme:
+    external: true
+    name: ee-nvme

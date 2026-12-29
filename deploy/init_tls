@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Issue the CloudDrive server certificate from a dedicated, name-constrained CA.
+set -euo pipefail
+umask 077
+state="$HOME/.local/share/ee-clouddrive/production"
+name=$(sed -n 's/^CLOUD_HOST=\([a-z0-9.-]*\):9445$/\1/p' "$state/runtime.env")
+[[ $name =~ ^[a-z0-9][a-z0-9.-]*[.]ts[.]net$ ]] || { printf '%s\n' 'Initialize production with its tailnet hostname first.' >&2; exit 1; }
+test -d "$state" && test ! -L "$state"
+mkdir -m700 "$state/ca" "$state/tls"
+openssl req -new -x509 -newkey rsa:3072 -noenc -sha256 -days 1825 \
+    -subj '/CN=ee CloudDrive Root' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+    -addext "nameConstraints=critical,permitted;DNS:$name" \
+    -keyout "$state/ca/root.key" -out "$state/ca/root.crt" 2>"$state/ca/issue.log"
+openssl req -new -newkey rsa:2048 -noenc -sha256 -subj "/CN=$name" \
+    -keyout "$state/tls/server.key" -out "$state/ca/server.csr" 2>>"$state/ca/issue.log"
+cat > "$state/ca/server.ext" <<EOF
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:$name
+EOF
+openssl x509 -req -in "$state/ca/server.csr" -CA "$state/ca/root.crt" \
+    -CAkey "$state/ca/root.key" -CAcreateserial -extfile "$state/ca/server.ext" \
+    -sha256 -days 365 -out "$state/tls/server.crt"
+openssl verify -verify_hostname "$name" -purpose sslserver -CAfile "$state/ca/root.crt" "$state/tls/server.crt"
+set -o noclobber
+cat "$state/ca/root.crt" > "$HOME/downloads/CloudDrive-CA.crt"
+openssl x509 -in "$state/ca/root.crt" -noout -fingerprint -sha256

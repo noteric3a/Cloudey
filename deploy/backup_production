@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Consistent encrypted snapshots on a distinct NAS disk.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+state="$HOME/.local/share/ee-clouddrive/production"
+source "$state/operator.env"
+test "$(hostname -s)" = "${CLOUD_NAS_HOSTNAME:?}"
+service=ee-clouddrive-backup
+
+if [[ ${1:-} == --recover && ! -f "$state/backup-window.json" ]]; then
+    exit 0
+fi
+
+lock="$state/backup.lock"
+exec 9>"$lock"
+if ! flock -n 9; then
+    [[ ${1:-} == --recover ]]
+    exit
+fi
+
+cloud=(deploy/cloud production)
+app=ee-clouddrive-production-app-1
+edge=ee-clouddrive-production-edge-1
+cron=ee-clouddrive-production-cron-1
+source deploy/backup_window.sh
+window_record="$(read_window)"
+read -r window window_reference <<< "$window_record"
+
+if [[ ${1:-} == --recover ]]; then
+    recover_window "$window" "$window_reference"
+    exit
+fi
+test "$window" = idle
+
+reference="$(date -u '+ee-%Y%m%dT%H%M%SZ')"
+web_stopped=no
+outcome=failed
+finish_backup() {
+    local code=$?
+    trap - EXIT
+    if [[ "$web_stopped" == yes ]] && ! resume_web; then
+        # Leave the active journal in place so the recovery service can retry.
+        write_record backup-status.json failed "$reference" || true
+        exit 1
+    fi
+    finish_attempt "$outcome" "$reference" || code=1
+    exit "$code"
+}
+trap finish_backup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+write_record backup-window.json running "$reference"
+write_record backup-status.json running "$reference"
+
+test "$(docker inspect --format '{{index .Config.Labels "io.ee.purpose"}}' "$service")" = clouddrive-backup
+test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$service")" = none
+test "$(docker volume inspect ee-ssd --format '{{index .Options "device"}}')" = "/dev/disk/by-uuid/${CLOUD_BACKUP_UUID:?}"
+if ! docker exec "$service" df -P -B1 /vault | awk 'NR==2 {good=($4>128000000000)} END{exit !good}'; then
+    printf '%s\n' 'Backup SSD has less than 128 GB available or could not be checked.' >&2
+    exit 1
+fi
+
+restic=(docker exec -i "$service" /usr/bin/restic)
+app_image_id="$(docker inspect --format '{{.Image}}' "$app")"
+[[ "$app_image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+# Keep an in-flight transfer intact. Wait for the next maintenance window if needed.
+if ! python3 -IB - "$state/dashboard/host-snapshot.json" <<'PY'
+from datetime import datetime, timezone
+from pathlib import Path
+import json,sys
+report=json.loads(Path(sys.argv[1]).read_text())
+age=(datetime.now(timezone.utc)-datetime.fromisoformat(report['generated_at'])).total_seconds()
+if not 0 <= age <= 150:
+    raise SystemExit('The upload status sample is stale.')
+checks=report.get('transfers', {})
+if checks.get('status')!='observed' or checks.get('pending_collections')!=0:
+    raise SystemExit('CloudDrive uploads are open or unavailable.')
+PY
+then
+    outcome=deferred
+    printf '%s\n' 'CloudDrive backup deferred until a current sample shows no open uploads.'
+    exit 0
+fi
+
+ready
+for container in "$app" "$edge" "$cron"; do
+    test "$(docker inspect --format '{{.State.Running}} {{.State.Paused}}' "$container")" = 'true false'
+done
+# Retain each custom runtime image on the independent disk once, before the
+# application leaves service. A restore can load the verified image offline.
+image_tag="app-image-${app_image_id#sha256:}"
+if ! "${restic[@]}" snapshots --tag "$image_tag" --json | python3 -IB -c '
+import json,sys
+assert any(r["paths"]==["/app-image.tar"] for r in json.load(sys.stdin))
+'; then
+    docker image save "$app_image_id" |
+        "${restic[@]}" backup --stdin --stdin-filename=app-image.tar --tag "$image_tag"
+fi
+
+# The local custom apps are service bind mounts. Capture the deployment files
+# currently in use, including edits, while keeping private state out of Git.
+printf 'Base commit %s\nApplication image %s\n' "$(git rev-parse HEAD)" "$app_image_id" > "$state/deployment-info"
+git ls-files --cached --others --exclude-standard -z -- apps deploy 'compose*.yaml' README.md DEVELOPMENT.md docs tests |
+    tar --create --file=- --null --files-from=- --directory="$state" deployment-info |
+    "${restic[@]}" backup --stdin --stdin-filename=deployment.tar --tag "$reference" --tag deployment
+
+# Nginx receives SIGQUIT and drains admitted uploads. Abort the capture if
+# Nginx or Apache had to be forcibly stopped. Cron must be idle before stopping.
+write_record backup-window.json active "$reference"
+web_stopped=yes
+"${cloud[@]}" stop --timeout 600 edge
+test "$(docker inspect --format '{{.State.ExitCode}}' "$edge")" = 0
+if ! python3 -IB deploy/publish_status.py --require-idle-uploads; then
+    outcome=deferred
+    printf '%s\n' 'CloudDrive backup deferred after the live upload check.'
+    exit 0
+fi
+stop_idle_scheduler
+"${cloud[@]}" stop --timeout 90 app
+test "$(docker inspect --format '{{.State.ExitCode}}' "$app")" = 0
+
+# The database and files are captured with every Nextcloud writer stopped.
+"${cloud[@]}" exec -T db sh -ec '
+    MYSQL_PWD="$(cat /run/secrets/database_password)"
+    export MYSQL_PWD
+    exec mariadb-dump --user=clouddrive --single-transaction --quick --skip-lock-tables clouddrive
+' | "${restic[@]}" backup --stdin --stdin-filename=database.sql --tag "$reference" --tag database
+"${restic[@]}" backup --tag "$reference" --tag files /source/files /source/html/config /source/html/custom_apps /source/html/themes /recovery
+resume_web
+web_stopped=no
+write_record backup-window.json running "$reference"
+
+verification=structure
+if [[ "${1:-}" == --verify-read ]]; then
+    verification=all-data
+    "${restic[@]}" check --read-data
+else
+    "${restic[@]}" check
+fi
+manifest="$("${restic[@]}" snapshots --tag "$reference" --json |
+    python3 -IB deploy/recovery_manifest.py "$reference" "$app_image_id" "$verification")"
+printf '%s\n' "$manifest" |
+    "${restic[@]}" backup --stdin --stdin-filename=verified-recovery-set.json --tag "$reference" --tag verified
+receipt="$("${restic[@]}" snapshots --tag "$reference,verified" --json | python3 -IB -c '
+import json, re, sys
+row, = json.load(sys.stdin)
+assert row["paths"] == ["/verified-recovery-set.json"] and re.fullmatch("[a-f0-9]{64}", row["id"])
+print(row["id"])
+')"
+test "$("${restic[@]}" dump "$receipt" /verified-recovery-set.json)" = "$manifest"
+write_record last-verified-backup.json verified "$reference"
+outcome=verified
+printf 'Verified CloudDrive recovery set %s\n' "$reference"

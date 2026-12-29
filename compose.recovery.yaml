@@ -1,0 +1,96 @@
+# Standalone smoke-drill project. Invoke via tests/production_restore_drill.
+services:
+  seed:
+    image: ${RESTORE_APP_IMAGE:?}
+    pull_policy: never
+    entrypoint: ["/bin/sleep", "3600"]
+    stop_signal: SIGTERM
+    network_mode: none
+    volumes: &restored-volumes
+      - type: volume
+        source: restored-html
+        target: /var/www/html
+        volume:
+          nocopy: true
+      - type: volume
+        source: restored-files
+        target: /srv/clouddrive
+        volume:
+          nocopy: true
+    mem_limit: 512m
+    pids_limit: 48
+  db:
+    image: ${RESTORE_DB_IMAGE:?}
+    pull_policy: never
+    environment:
+      MARIADB_DATABASE: clouddrive
+      MARIADB_USER: clouddrive
+      MARIADB_PASSWORD_FILE: /run/secrets/database_password
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/database_root
+    secrets: [database_password, database_root]
+    volumes:
+      - type: volume
+        source: restored-db
+        target: /var/lib/mysql
+        volume:
+          nocopy: true
+    networks: [isolated]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 3s
+      retries: 24
+    mem_limit: 1g
+    pids_limit: 100
+  cache:
+    image: ${RESTORE_CACHE_IMAGE:?}
+    pull_policy: never
+    command: ["redis-server", "/run/secrets/cache_config"]
+    secrets: [cache_config, cache_password]
+    networks: [isolated]
+    tmpfs: [/data]
+    mem_limit: 512m
+    pids_limit: 40
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/cache_password) redis-cli ping | grep -qx PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  app:
+    image: ${RESTORE_APP_IMAGE:?}
+    pull_policy: never
+    environment:
+      MYSQL_HOST: db
+      MYSQL_DATABASE: clouddrive
+      MYSQL_USER: clouddrive
+      MYSQL_PASSWORD_FILE: /run/secrets/database_password
+      REDIS_HOST: cache
+      REDIS_HOST_PASSWORD_FILE: /run/secrets/cache_password
+      NEXTCLOUD_DATA_DIR: /srv/clouddrive
+      APACHE_DISABLE_REWRITE_IP: "1"
+    secrets: [database_password, cache_password]
+    volumes: *restored-volumes
+    networks: [isolated]
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    mem_limit: 2g
+    pids_limit: 130
+networks:
+  isolated:
+    internal: true
+volumes:
+  restored-db:
+  restored-html:
+  restored-files:
+secrets:
+  database_root:
+    file: ${RESTORE_STATE:?}/database-root
+  database_password:
+    file: ${RESTORE_STATE:?}/database-password
+  cache_password:
+    file: ${RESTORE_STATE:?}/cache-password
+  cache_config:
+    file: ${RESTORE_STATE:?}/cache.conf

@@ -1,0 +1,328 @@
+.ee-transfers {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 62rem;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    margin-inline: auto;
+    padding: clamp(1rem, 4vw, 3rem);
+    color: var(--color-main-text);
+    background: var(--color-main-background);
+}
+
+.ee-transfers [hidden] {
+    display: none !important;
+}
+
+.ee-transfers .ee-transfer-header,
+.ee-transfers .ee-transfer-queue-header,
+.ee-transfers .ee-transfer-item-header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.25rem;
+    align-items: flex-start;
+    justify-content: space-between;
+}
+
+.ee-transfers h1,
+.ee-transfers h2,
+.ee-transfers h3 {
+    margin: 0;
+}
+
+.ee-transfers h1 {
+    font-size: clamp(1.8rem, 5vw, 2.75rem);
+    line-height: 1.15;
+}
+
+.ee-transfers p {
+    margin-block: 0.25rem 0;
+}
+
+.ee-transfers .ee-transfer-files {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding-inline: 0.85rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--border-radius-large, 12px);
+    color: var(--color-main-text);
+    text-decoration: none;
+}
+
+.ee-transfers .ee-transfer-files:hover {
+    background-color: var(--color-background-hover);
+}
+
+.ee-transfers .ee-transfer-storage {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.75rem;
+    margin: 0.85rem 0 0;
+}
+
+.ee-transfers .ee-transfer-storage [role='status'] {
+    color: var(--color-text-maxcontrast, var(--color-main-text));
+}
+
+.ee-transfers .ee-transfer-drop {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+    align-items: center;
+    gap: 1rem 2rem;
+    margin-block: 1.35rem;
+    padding: clamp(0.85rem, 3vw, 1.6rem);
+    border: 2px dashed var(--color-border-dark, var(--color-border));
+    border-radius: var(--border-radius-large, 12px);
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.ee-transfers .ee-transfer-drop-active {
+    border-color: var(--color-primary-element);
+    background-color: var(--color-background-hover);
+}
+
+.ee-transfers label {
+    display: block;
+    font-weight: 600;
+}
+
+.ee-transfers input[type='text'] {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    margin-block: 0.4rem;
+}
+
+.ee-transfers .ee-transfer-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.ee-transfers button {
+    min-height: 44px;
+    margin: 0;
+}
+
+.ee-transfers #ee-transfer-browse {
+    margin-block-start: 0.55rem;
+}
+
+.ee-transfers .ee-transfer-folder-picker {
+    box-sizing: border-box;
+    width: min(30rem, calc(100% - 2rem));
+    max-height: calc(100% - 2rem);
+    margin: auto;
+    padding: clamp(0.9rem, 4vw, 1.4rem);
+    border: 1px solid var(--color-border);
+    border-radius: var(--border-radius-large, 12px);
+    color: var(--color-main-text);
+    background: var(--color-main-background);
+}
+
+.ee-transfers .ee-transfer-folder-picker:not([open]) {
+    display: none;
+}
+
+.ee-transfers .ee-transfer-folder-picker::backdrop {
+    background: rgb(0 0 0 / 45%);
+}
+
+.ee-transfer-folder-picker h2 {
+    font-size: clamp(1.2rem, 5vw, 1.55rem);
+    line-height: 1.25;
+}
+
+.ee-transfer-folder-picker :is(ol, ul) {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ee-transfer-folder-picker ol {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.5rem;
+    margin-block: 0.55rem;
+    overflow-wrap: anywhere;
+}
+
+.ee-transfer-folder-picker [aria-current] {
+    font-weight: 600;
+}
+
+.ee-transfer-folder-picker ol li {
+    max-width: 100%;
+    min-width: 0;
+}
+
+.ee-transfer-folder-picker ol :is(button, span) {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ee-transfer-folder-picker .ee-transfer-folder-content {
+    max-height: min(18rem, 42vh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 0.25rem;
+}
+
+.ee-transfer-folder-picker ul button {
+    width: 100%;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.ee-transfer-folder-picker ul li + li {
+    margin-block-start: 0.3rem;
+}
+
+.ee-transfer-folder-picker .ee-transfer-folder-actions {
+    justify-content: flex-end;
+    margin-block-start: 1rem;
+}
+
+.ee-transfers .ee-transfer-pickers {
+    justify-self: end;
+    width: fit-content;
+    max-width: 100%;
+}
+
+.ee-transfers .ee-transfer-pickers p {
+    margin-block-end: 0.45rem;
+    font-weight: 600;
+}
+
+.ee-transfers .ee-transfer-header p,
+.ee-transfers .ee-transfer-destination p,
+.ee-transfers .ee-transfer-item-detail,
+.ee-transfers .ee-transfer-file-name p,
+.ee-transfers .ee-transfer-resume-help,
+.ee-transfers #ee-transfer-summary {
+    color: var(--color-text-maxcontrast, var(--color-main-text));
+}
+
+.ee-transfers .ee-transfer-notice {
+    margin-block: 0.65rem 1.1rem;
+    padding: 0.6rem 0.85rem;
+    border-inline-start: 3px solid var(--color-error, var(--color-primary-element));
+    background: var(--color-background-hover);
+    overflow-wrap: anywhere;
+}
+
+.ee-transfers .ee-transfer-queue {
+    min-width: 0;
+}
+
+.ee-transfers .ee-transfer-items {
+    padding: 0;
+    margin: 1rem 0;
+    list-style: none;
+}
+
+.ee-transfers .ee-transfer-item,
+.ee-transfers .ee-transfer-empty {
+    box-sizing: border-box;
+    min-width: 0;
+    margin-block: 0.7rem;
+    padding: clamp(0.75rem, 2vw, 1rem);
+    border: 1px solid var(--color-border);
+    border-radius: var(--border-radius-large, 12px);
+    background: var(--color-main-background);
+}
+
+.ee-transfers .ee-transfer-file-name {
+    flex: 1 1 12rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.ee-transfers .ee-transfer-file-name h3 {
+    font-weight: 600;
+    font-size: clamp(1.05rem, 2vw, 1.35rem);
+    line-height: 1.3;
+}
+
+.ee-transfers .ee-transfer-item-state {
+    padding: 0.25rem 0.6rem;
+    border-radius: 1rem;
+    background: var(--color-background-hover);
+    font-size: 0.9rem;
+}
+
+.ee-transfers .ee-transfer-item[data-state='error'] .ee-transfer-item-state,
+.ee-transfers .ee-transfer-item[data-state='cancel-pending'] .ee-transfer-item-state,
+.ee-transfers .ee-transfer-item[data-state='needs-review'] .ee-transfer-item-state {
+    box-shadow: inset 0 0 0 1px var(--color-warning, var(--color-border));
+}
+
+.ee-transfers progress {
+    display: block;
+    width: 100%;
+    height: 0.5rem;
+    margin-block: 0.7rem 0.25rem;
+    overflow: hidden;
+    border: 0;
+    border-radius: 1rem;
+    accent-color: var(--color-primary-element);
+    background: var(--color-background-hover);
+}
+
+.ee-transfers progress::-webkit-progress-bar {
+    background: var(--color-background-hover);
+}
+
+.ee-transfers progress::-webkit-progress-value {
+    background: var(--color-primary-element);
+}
+
+.ee-transfers progress::-moz-progress-bar {
+    background: var(--color-primary-element);
+}
+
+.ee-transfers .ee-transfer-item-detail {
+    font-variant-numeric: tabular-nums;
+}
+
+.ee-transfers .ee-transfer-item-error {
+    margin-block: 0.45rem;
+    overflow-wrap: anywhere;
+}
+
+.ee-transfers [data-part='duplicate-link'] {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+}
+
+.ee-transfers .ee-transfer-item-actions {
+    margin-block-start: 0.6rem;
+}
+
+.ee-transfers :is(button, a, input, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-primary-element);
+    outline-offset: 2px;
+}
+
+@media (max-width: 42rem) {
+    .ee-transfers .ee-transfer-pickers {
+        justify-self: start;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ee-transfers .ee-transfer-drop {
+        transition: none;
+    }
+}

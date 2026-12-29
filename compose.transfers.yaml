@@ -1,0 +1,9 @@
+services:
+  app:
+    volumes:
+      - type: bind
+        source: ./apps/ee_cloud_transfers
+        target: /var/www/html/custom_apps/ee_cloud_transfers
+        read_only: true
+        bind:
+          create_host_path: false

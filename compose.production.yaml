@@ -1,0 +1,76 @@
+x-application-volumes: &application-volumes
+  - type: volume
+    source: nvme
+    target: /var/www/html
+    volume:
+      nocopy: true
+      subpath: CloudDrive/html
+  - type: volume
+    source: nvme
+    target: /srv/clouddrive
+    volume:
+      nocopy: true
+      subpath: CloudDrive/files
+
+services:
+  db:
+    volumes:
+      - type: volume
+        source: nvme
+        target: /var/lib/mysql
+        volume:
+          nocopy: true
+          subpath: CloudDrive/database
+  app:
+    environment:
+      APACHE_DISABLE_REWRITE_IP: "1"
+      TRUSTED_PROXIES: ${PROXY_IP:?}
+      OVERWRITEHOST: ${CLOUD_HOST:?}
+      OVERWRITEPROTOCOL: https
+      OVERWRITECONDADDR: ${PROXY_REGEX:?}
+    volumes: *application-volumes
+  cron:
+    volumes: *application-volumes
+  edge:
+    image: ${PROXY_IMAGE:?}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run
+      - /var/cache/nginx
+    volumes:
+      - type: bind
+        source: ${CLOUD_STATE:?}/nginx.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CLOUD_STATE:?}/tls
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      frontend:
+        ipv4_address: ${PROXY_IP:?}
+      nas:
+        ipv4_address: ${CLOUD_EDGE_IP:?}
+    depends_on: [app]
+    mem_limit: 256m
+    pids_limit: 70
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  nas:
+    name: ${CLOUD_NAS_NETWORK:?}
+    external: true
+
+volumes:
+  nvme:
+    external: true
+    name: ee-nvme

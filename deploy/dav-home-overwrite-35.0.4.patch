@@ -1,0 +1,154 @@
+--- a/apps/dav/lib/Connector/Sabre/File.php
++++ b/apps/dav/lib/Connector/Sabre/File.php
+@@ -17,6 +17,7 @@
+ use OCA\DAV\Connector\Sabre\Exception\FileLocked;
+ use OCA\DAV\Connector\Sabre\Exception\Forbidden as DAVForbiddenException;
+ use OCA\DAV\Connector\Sabre\Exception\UnsupportedMediaType;
++use OCA\DAV\Upload\AssemblyStream;
+ use OCP\App\IAppManager;
+ use OCP\Constants;
+ use OCP\Encryption\Exceptions\GenericEncryptionException;
+@@ -25,6 +26,7 @@
+ use OCP\Files\FileInfo;
+ use OCP\Files\ForbiddenException;
+ use OCP\Files\GenericFileException;
++use OCP\Files\IHomeStorage;
+ use OCP\Files\IMimeTypeDetector;
+ use OCP\Files\InvalidContentException;
+ use OCP\Files\InvalidPathException;
+@@ -32,6 +34,7 @@
+ use OCP\Files\NotEnoughSpaceException;
+ use OCP\Files\NotFoundException;
+ use OCP\Files\NotPermittedException;
++use OCP\Files\Storage\ISharedStorage;
+ use OCP\Files\Storage\IStorage;
+ use OCP\Files\Storage\IWriteStreamStorage;
+ use OCP\Files\StorageNotAvailableException;
+@@ -132,6 +135,7 @@
+ 		$needsPartFile = $partStorage->needsPartFile() && (strlen($this->path) > 1);
+ 
+ 		$view = Filesystem::getView();
++		$atomicHomeOverwrite = false;
+ 
+ 		if ($needsPartFile) {
+ 			$transferId = \rand();
+@@ -139,7 +143,19 @@
+ 			$partFilePath = $this->getPartFileBasePath($this->path) . '.ocTransferId' . $transferId . '.part';
+ 
+ 			if (!$view->isCreatable($partFilePath) && $view->isUpdatable($this->path)) {
+-				$needsPartFile = false;
++				$parent = dirname($partFilePath);
++				[$candidateStorage] = $this->fileView->resolvePath($partFilePath);
++				// A part file does not exist yet. Check its directory for create permission.
++				$atomicHomeOverwrite = $exists
++					&& $parent === dirname($this->path)
++					&& $partStorage->isLocal()
++					&& $partStorage->instanceOfStorage(IHomeStorage::class)
++					&& !$partStorage->instanceOfStorage(ISharedStorage::class)
++					&& $candidateStorage === $partStorage
++					&& !Server::get(\OCP\Encryption\IManager::class)->isEnabled()
++					&& !$this->info->isEncrypted()
++					&& $view->isCreatable($parent);
++				$needsPartFile = $atomicHomeOverwrite;
+ 			}
+ 		}
+ 		if (!$needsPartFile) {
+@@ -187,6 +203,15 @@
+ 				$data = $tmpData;
+ 			}
+ 
++			// Get the assembly length before wrapping the input for checksums.
++			$assembledSize = null;
++			if ($atomicHomeOverwrite && is_resource($data)) {
++				$assembly = stream_get_meta_data($data)['wrapper_data'] ?? null;
++				if ($assembly instanceof AssemblyStream) {
++					$assembledSize = $assembly->stream_stat()['size'];
++				}
++			}
++
+ 			if ($this->request->getHeader('X-HASH') !== '') {
+ 				$hash = $this->request->getHeader('X-HASH');
+ 				if ($hash === 'all' || $hash === 'md5') {
+@@ -208,9 +233,8 @@
+ 				}
+ 			}
+ 
+-			// Methods other than PUT carry no Content-Length describing the data written
+-			// here: the chunked upload assembly is a MOVE or COPY with no body of its own.
+-			$expected = null;
++			// A chunked assembly MOVE or COPY has no body of its own.
++			$expected = $assembledSize;
+ 			if ($this->request->getMethod() === 'PUT') {
+ 				$lengthHeader = $this->request->getHeader('content-length');
+ 				if ($lengthHeader !== '') {
+@@ -231,6 +255,9 @@
+ 						/** @var IWriteStreamStorage $partStorage */
+ 						$count = $partStorage->writeStream($internalPartPath, $wrappedData, $expected);
+ 					} catch (GenericFileException $e) {
++						if ($atomicHomeOverwrite) {
++							throw $e;
++						}
+ 						$logger = Server::get(LoggerInterface::class);
+ 						$logger->error('Error while writing stream to storage: ' . $e->getMessage(), ['exception' => $e, 'app' => 'webdav']);
+ 						$result = $isEOF;
+@@ -255,7 +282,10 @@
+ 				}
+ 				fclose($target);
+ 			}
+-			if ($result === false && $expected !== null) {
++			if ($result === false && ($expected !== null || $atomicHomeOverwrite)) {
++				if ($expected === null) {
++					throw new Exception($this->l10n->t('Could not write file contents'));
++				}
+ 				throw new Exception(
+ 					$this->l10n->t(
+ 						'Error while copying file to target location (copied: %1$s, expected filesize: %2$s)',
+@@ -325,6 +355,18 @@
+ 
+ 				// rename to correct path
+ 				try {
++					if ($atomicHomeOverwrite) {
++						// The conditional request was admitted before the stream began. Recheck
++						// the target under the commit lock before starting the version hooks.
++						$current = $this->fileView->getFileInfo($this->path, false);
++						if ($current === false || $current->getId() !== $this->info->getId()
++							|| $current->getEtag() !== $this->info->getEtag()) {
++							throw new \Sabre\DAV\Exception\PreconditionFailed('File changed during upload');
++						}
++						if (!$current->isUpdateable()) {
++							throw new Forbidden();
++						}
++					}
+ 					$renameOkay = $storage->moveFromStorage($partStorage, $internalPartPath, $internalPath);
+ 					$fileExists = $storage->file_exists($internalPath);
+ 					if ($renameOkay === false || $fileExists === false) {
+--- a/lib/private/Files/Storage/Local.php
++++ b/lib/private/Files/Storage/Local.php
+@@ -381,6 +381,27 @@
+ 			return false;
+ 		}
+ 
++		// DAV stages local home overwrites next to the final file. Keep the
++		// existing name in place until the filesystem replaces it in one rename.
++		if ($this instanceof Home && $srcParent === $dstParent
++			&& preg_match('/^' . hash('xxh128', basename($target)) . '\\.ocTransferId[0-9]+\\.part$/D', basename($source))
++			&& $this->is_file($target)) {
++			$absoluteSource = $this->getSourcePath($source);
++			$absoluteTarget = $this->getSourcePath($target);
++			$sourceStat = @lstat($absoluteSource);
++			$targetStat = @lstat($absoluteTarget);
++			if ($sourceStat === false || $targetStat === false
++				|| ($sourceStat['mode'] & 0170000) !== 0100000
++				|| ($targetStat['mode'] & 0170000) !== 0100000
++				|| $sourceStat['mode'] !== $targetStat['mode']
++				|| $sourceStat['uid'] !== $targetStat['uid']
++				|| $sourceStat['gid'] !== $targetStat['gid']
++				|| $sourceStat['dev'] !== $targetStat['dev']) {
++				return false;
++			}
++			return @rename($absoluteSource, $absoluteTarget);
++		}
++
+ 		if ($this->file_exists($target)) {
+ 			if ($this->is_dir($target)) {
+ 				$this->rmdir($target);

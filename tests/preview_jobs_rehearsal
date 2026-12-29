@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Run both signed media apps in a new, private NVMe-backed QA project.
+# Pass the local Docker Compose binary as CLOUD_COMPOSE_BIN if needed.
+# The project is stopped after the check. Its synthetic data and logs are retained.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+source "$HOME/.local/share/ee-clouddrive/production/operator.env"
+
+compose_binary=${CLOUD_COMPOSE_BIN:-docker-compose}
+command -v "$compose_binary" >/dev/null
+app_image=ee-clouddrive-nextcloud:35.0.4-media.1
+db_image=$(sed -n 's/^DB_IMAGE=//p' deploy/images.env)
+cache_image=$(sed -n 's/^CACHE_IMAGE=//p' deploy/images.env)
+docker image inspect "$app_image" "$db_image" "$cache_image" >/dev/null
+
+device="/dev/disk/by-uuid/${CLOUD_NVME_UUID:?}"
+mountpoint=/var/lib/docker/volumes/ee-nvme/_data
+test "$(docker volume inspect ee-nvme --format '{{.Driver}} {{.Mountpoint}} {{index .Options "device"}}')" = "local $mountpoint $device"
+test "$(findmnt -rn -M "$mountpoint" -o SOURCE,FSTYPE)" = "$device ext4"
+mount_device=$(findmnt -rn -M "$mountpoint" -o MAJ:MIN)
+test -n "$mount_device"
+test "$mount_device" != "$(findmnt -rn -M / -o MAJ:MIN)"
+available=$(docker exec ee-clouddrive-backup sh -ec '
+    awk -v dev="$1" '\''$3 == dev && $4 == "/CloudDrive/files" && $5 == "/source/files" && $6 ~ /^ro,/ { seen=1 } END { exit !seen }'\'' /proc/self/mountinfo
+    df -Pk /source/files | awk "END { print \$4 }"
+' verify "$mount_device")
+[[ "$available" =~ ^[0-9]+$ ]]
+test "$available" -gt 2097152
+state_root="$HOME/.local/share/ee-clouddrive"
+test -O "$state_root"
+test ! -L "$state_root"
+test "$(stat -c %a "$state_root")" = 700
+state=$(mktemp -d "$state_root/preview-jobs-XXXXXXXX")
+project="ee-clouddrive-$(basename "$state" | tr 'A-Z' 'a-z')"
+fixture="CloudDriveRecoveryDrills/$project"
+
+python3 -IB - "$state" <<'PY'
+import pathlib, secrets, sys
+p = pathlib.Path(sys.argv[1])
+for name in ('admin-bootstrap','database-root','database-password','cache-password'):
+    (p / name).write_text(secrets.token_hex(24) + '\n')
+(p / 'cache.conf').write_text('save ""\nappendonly no\nrequirepass '
+                             + (p / 'cache-password').read_text())
+for name in ('admin-bootstrap','database-root','database-password','cache-password','cache.conf'):
+    (p / name).chmod(0o644)
+PY
+cat > "$state/fixture.env" <<ENV
+RESTORE_STATE=$state
+RESTORE_PROJECT=$project
+RESTORE_APP_IMAGE=$app_image
+RESTORE_DB_IMAGE=$db_image
+RESTORE_CACHE_IMAGE=$cache_image
+ENV
+
+cat > "$state/cron-overlay.yaml" <<'YAML'
+services:
+  db:
+    command: ["--transaction-isolation=READ-COMMITTED", "--binlog-format=ROW", "--innodb-buffer-pool-size=256M"]
+  app:
+    environment:
+      NEXTCLOUD_ADMIN_USER: preview-qa-admin
+      NEXTCLOUD_ADMIN_PASSWORD_FILE: /run/secrets/admin_bootstrap
+      NEXTCLOUD_TRUSTED_DOMAINS: localhost
+    secrets: [admin_bootstrap]
+  cron:
+    image: ${RESTORE_APP_IMAGE:?}
+    pull_policy: never
+    entrypoint: /cron.sh
+    environment:
+      REDIS_HOST: cache
+      REDIS_HOST_PASSWORD_FILE: /run/secrets/cache_password
+      PHP_MEMORY_LIMIT: 768M
+    networks: [isolated]
+    secrets: [cache_password]
+    volumes:
+      - type: volume
+        source: rehearsal-nvme
+        target: /var/www/html
+        volume:
+          nocopy: true
+          subpath: CloudDriveRecoveryDrills/${RESTORE_PROJECT:?}/html
+      - type: volume
+        source: rehearsal-nvme
+        target: /srv/clouddrive
+        volume:
+          nocopy: true
+          subpath: CloudDriveRecoveryDrills/${RESTORE_PROJECT:?}/files
+      - type: volume
+        source: rehearsal-nvme
+        target: /var/spool/cron/crontabs
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: CloudDriveRecoveryDrills/${RESTORE_PROJECT:?}/cron
+    cpus: 0.75
+    mem_limit: 768m
+    pids_limit: 40
+secrets:
+  admin_bootstrap:
+    file: ${RESTORE_STATE:?}/admin-bootstrap
+YAML
+compose=("$compose_binary" --project-name "$project" --env-file "$state/fixture.env"
+         --file compose.recovery.yaml --file compose.recovery.nvme.yaml --file "$state/cron-overlay.yaml")
+
+docker run --pull never --name "$project-nvme-prep" --network none --read-only --cap-drop ALL --cap-add CHOWN \
+    --security-opt no-new-privileges --pids-limit 32 --memory 128m \
+    --mount type=volume,src=ee-nvme,dst=/nvme,volume-nocopy --entrypoint /bin/sh "$app_image" -ec '
+        awk -v dev="$1" '\''$3 == dev && $4 == "/" && $5 == "/nvme" { seen=1 } END { exit !seen }'\'' /proc/self/mountinfo
+        case "$2" in CloudDriveRecoveryDrills/ee-clouddrive-preview-jobs-*) ;; *) exit 1;; esac
+        case "$2" in */../*|*/./*|*//*|*/) exit 1;; esac
+        parent=/nvme/CloudDriveRecoveryDrills
+        test ! -L "$parent"
+        test "$(stat -c %u:%a "$parent")" = 0:700
+        mkdir -m 700 "/nvme/$2"
+        mkdir -m 700 "/nvme/$2/html" "/nvme/$2/files" "/nvme/$2/database"
+        chown 33:33 "/nvme/$2/html" "/nvme/$2/files"
+        mkdir -m 755 "/nvme/$2/cron"
+        # BusyBox only schedules root-owned crontabs. Run both test launches at the same tick.
+        printf "%s\n" "* * * * * php -f /var/www/html/cron.php" "* * * * * php -f /var/www/html/cron.php" > "/nvme/$2/cron/www-data"
+        chmod 644 "/nvme/$2/cron/www-data"
+    ' prepare "$mount_device" "$fixture"
+
+finish() {
+    local result=$?
+    trap - EXIT
+    "${compose[@]}" stop >/dev/null 2>&1 || result=1
+    printf 'Private thumbnail QA evidence: %s\n' "$state"
+    exit "$result"
+}
+trap finish EXIT
+"${compose[@]}" create db cache app cron > "$state/setup.log" 2>&1
+app=$("${compose[@]}" ps -aq app)
+cron=$("${compose[@]}" ps -aq cron)
+db=$("${compose[@]}" ps -aq db)
+test "$(docker network inspect "${project}_isolated" --format '{{.Internal}}')" = true
+for service in "$app" "$cron" "$db" "$("${compose[@]}" ps -aq cache)"; do
+    test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{.HostConfig.NetworkMode}} {{len .HostConfig.PortBindings}}' "$service")" = "$project ${project}_isolated 0"
+done
+docker inspect "$app" "$cron" "$db" | python3 -IB -c '
+import json, sys
+root = sys.argv[1] + "/"
+data = {"/srv/clouddrive": root + "files", "/var/www/html": root + "html"}
+expected = [data, {**data, "/var/spool/cron/crontabs": root + "cron"}, {"/var/lib/mysql": root + "database"}]
+for entry, paths in zip(json.load(sys.stdin), expected, strict=True):
+    mounts = [mount for mount in entry["HostConfig"]["Mounts"] if mount["Type"] == "volume"]
+    assert all(mount["Source"] == "ee-nvme" for mount in mounts)
+    assert {mount["Target"]: mount["VolumeOptions"]["Subpath"] for mount in mounts} == paths
+' "$fixture"
+"${compose[@]}" up -d --no-recreate --wait --wait-timeout 80 db cache app >> "$state/setup.log" 2>&1
+for i in {1..80}; do
+    if docker exec "$app" curl -fsS http://127.0.0.1/status.php 2>/dev/null | grep -Fq '"installed":true'; then break; fi
+    sleep 1
+done
+docker exec "$app" curl -fsS http://127.0.0.1/status.php | grep -Fq '"installed":true'
+docker exec ee-clouddrive-production-app-1 tar -C /var/www/html/custom_apps -cf - previewgenerator memories \
+    | docker exec -i --user www-data "$app" tar -C /var/www/html/custom_apps -xf -
+occ=(docker exec --user www-data "$app" php occ)
+"${occ[@]}" app:enable previewgenerator memories >> "$state/setup.log" 2>&1
+for app_id in previewgenerator memories; do
+    "${occ[@]}" integrity:check-app "$app_id" > "$state/integrity-$app_id.log"
+    test ! -s "$state/integrity-$app_id.log"
+done
+"${occ[@]}" background:cron
+"${occ[@]}" config:system:set skeletondirectory --value=
+"${occ[@]}" config:system:set loglevel --type=integer --value=0
+"${occ[@]}" config:system:set memories.exiftool_no_local --type=boolean --value=true
+"${occ[@]}" config:system:set memories.vips.path --value=/usr/bin/vips
+for key in squareSizes widthSizes heightSizes; do
+    "${occ[@]}" config:app:set previewgenerator "$key" --value='256 1024'
+done
+python3 -B tests/preview_jobs_workload.py "$project" "$app" "$db" "$cron" "$state"
