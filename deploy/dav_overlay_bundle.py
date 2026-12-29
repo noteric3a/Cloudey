@@ -32,23 +32,57 @@ def manifest(image_id):
     }
 
 
-def pack(container, archive):
+def inspect_source(container):
     source, = json.loads(subprocess.check_output(['docker', 'container', 'inspect', container]))
     if not source['State']['Running'] or f'NEXTCLOUD_VERSION={RELEASE}' not in source['Config']['Env']:
         raise ValueError(f'A running Nextcloud {RELEASE} source container is required.')
-    expected = manifest(source['Image'])
-    staging = archive.with_name(archive.name + '.sources')
-    if archive.exists():
-        raise FileExistsError(archive)
-    build(source['Id'], staging)
+    return source
+
+
+def write_bundle(archive, expected, files):
     payload = {MANIFEST: (json.dumps(expected, sort_keys=True) + '\n').encode()}
-    payload.update({name: (staging / name).read_bytes() for name in SOURCES})
+    payload.update(files)
     with archive.open('xb') as stream, tarfile.open(fileobj=stream, mode='w', format=tarfile.USTAR_FORMAT) as bundle:
         for name, data in payload.items():
             member = tarfile.TarInfo(name)
             member.size = len(data)
             member.mode = 0o444
             bundle.addfile(member, BytesIO(data))
+
+
+def pack(container, archive):
+    source = inspect_source(container)
+    expected = manifest(source['Image'])
+    staging = archive.with_name(archive.name + '.sources')
+    if archive.exists():
+        raise FileExistsError(archive)
+    build(source['Id'], staging)
+    write_bundle(archive, expected, {name: (staging / name).read_bytes() for name in SOURCES})
+
+
+def capture(app, cron, archive):
+    sources = [inspect_source(role) for role in (app, cron)]
+    if sources[0]['Id'] == sources[1]['Id'] or sources[0]['Image'] != sources[1]['Image']:
+        raise ValueError('Guard capture requires distinct app and cron containers on the same image.')
+    expected = manifest(sources[0]['Image'])
+    targets = {f'/var/www/html/{name}': name for name in SOURCES}
+    observed = []
+    for source in sources:
+        mounts = {mount['Destination']: mount for mount in source['Mounts'] if mount['Destination'] in targets}
+        if set(mounts) != set(targets) or any(m['Type'] != 'bind' or m['RW'] for m in mounts.values()):
+            raise ValueError('Both runtime roles must bind each reviewed file read-only.')
+        observed.append({target: mount['Source'] for target, mount in mounts.items()})
+    if observed[0] != observed[1]:
+        raise ValueError('App and cron must bind the same reviewed files.')
+
+    files = {}
+    for source in sources:
+        for target, name in targets.items():
+            data = subprocess.check_output(['docker', 'exec', source['Id'], 'head', '-c', str(MAX_SIZE + 1), target])
+            if len(data) > MAX_SIZE or hashlib.sha256(data).hexdigest() != expected['sha256'][name]:
+                raise ValueError(f'The running guard bytes failed verification for {name}.')
+            files[name] = data
+    write_bundle(archive, expected, files)
 
 
 def restore(archive, image_id, directory, override):
@@ -62,13 +96,16 @@ def restore(archive, image_id, directory, override):
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_SIZE:
             raise ValueError('The DAV overlay archive must be a small regular file.')
-        with tarfile.open(fileobj=stream, mode='r:') as bundle:
-            for member in bundle:
-                if (member.name not in names or member.name in payload or member.type != tarfile.REGTYPE
-                        or not 0 < member.size <= MAX_SIZE):
-                    raise ValueError('The DAV overlay archive contains an unexpected entry.')
-                with bundle.extractfile(member) as data:
-                    payload[member.name] = data.read()
+        contents = stream.read(MAX_SIZE + 1)
+    if len(contents) != info.st_size:
+        raise ValueError('The DAV overlay archive changed size while it was read.')
+    with tarfile.open(fileobj=BytesIO(contents), mode='r:') as bundle:
+        for member in bundle:
+            if (member.name not in names or member.name in payload or member.type != tarfile.REGTYPE
+                    or not 0 < member.size <= MAX_SIZE):
+                raise ValueError('The DAV overlay archive contains an unexpected entry.')
+            with bundle.extractfile(member) as data:
+                payload[member.name] = data.read()
     if set(payload) != names or json.loads(payload[MANIFEST]) != expected:
         raise ValueError('The DAV overlay manifest does not match the reviewed build and selected image.')
     for name, expected_hash in expected['sha256'].items():
@@ -104,6 +141,10 @@ def main():
     package = commands.add_parser('pack', help='Build an archive from a verified running source')
     package.add_argument('container')
     package.add_argument('archive', type=Path)
+    live = commands.add_parser('capture', help='Archive the actual reviewed guard mounts from both running roles')
+    live.add_argument('app')
+    live.add_argument('cron')
+    live.add_argument('archive', type=Path)
     materialize = commands.add_parser('restore', help='Verify an archive and render a review Compose override')
     materialize.add_argument('archive', type=Path)
     materialize.add_argument('image_id')
@@ -112,6 +153,8 @@ def main():
     args = parser.parse_args()
     if args.command == 'pack':
         pack(args.container, args.archive)
+    elif args.command == 'capture':
+        capture(args.app, args.cron, args.archive)
     else:
         restore(args.archive, args.image_id, args.directory, args.override)
 
