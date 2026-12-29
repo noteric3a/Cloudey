@@ -37,6 +37,7 @@ OVERLAY_PATHS = ('apps/dav/lib/Connector/Sabre/File.php', 'lib/private/Files/Sto
 CAPACITY = 16 * MIB
 NEW_FILE = {'If-None-Match': '*', 'Content-Type': 'application/octet-stream'}
 SIGNED_IMAGE = re.compile(r'(?:(?:docker\.io/)?library/)?nextcloud:(\d+\.\d+\.\d+)-apache@(sha256:[0-9a-f]{64})')
+IMAGE_ID = re.compile(r'sha256:[0-9a-f]{64}')
 RUNTIME_FILES = ('version.php', 'core/signature.json', 'apps/dav/appinfo/signature.json', *OVERLAY_PATHS)
 
 
@@ -263,6 +264,20 @@ def signed_image(reference):
     return reference, image['Id'], version
 
 
+def derived_review_image(release, image_id):
+    reference, base_id, version = release
+    require(IMAGE_ID.fullmatch(image_id) is not None, 'Supply the exact local derivative image ID.')
+    base, derived = json.loads(docker('image', 'inspect', base_id, image_id))
+    base_layers = base['RootFS']['Layers']
+    layers = derived['RootFS']['Layers']
+    require(base['Id'] == base_id and derived['Id'] == image_id and 0 < len(base_layers) < len(layers)
+            and layers[:len(base_layers)] == base_layers
+            and f'NEXTCLOUD_VERSION={version}' in derived['Config']['Env'],
+            'The derived image does not match the pinned official base layers and Nextcloud release.')
+    print('The local review image extends the pinned official base layers.', flush=True)
+    return f'local derivative of {reference}', image_id, version
+
+
 def verify_signed_source(container, dav, release):
     reference, image_id, version = release
     require(inspected(container)['Image'] == image_id and status(dav)['versionstring'] == version,
@@ -281,7 +296,7 @@ def verify_signed_source(container, dav, release):
         output = docker('exec', '--user', 'www-data', container, 'php', 'occ', *command,
                         '--output=json', '--no-ansi')
         require(output == '' or json.loads(output) in ([], {}), 'Stock integrity check failed for ' + command[-1])
-    print(f'Official {version} stable image, runtime source hashes and core and DAV signatures verified.', flush=True)
+    print(f'Stable {version} runtime source hashes and core and DAV signatures verified.', flush=True)
     return {'image': reference, 'image_id': image_id, 'version': version, 'channel': channel,
             'runtime_sha256': hashes, 'core_integrity': 'passed', 'dav_integrity': 'passed'}
 
@@ -327,6 +342,8 @@ def restore_guard_bundle(seed, scratch, release, restic, compose):
     image_id = release[1]
     wrong_image = 'sha256:' + ('0' if image_id[7] != '0' else '1') + image_id[8:]
     changed_archive = scratch / 'changed-dav-guard.tar'
+    fifo = scratch / 'dav-guard-test-pipe'
+    os.mkfifo(fifo, 0o600)
     with tarfile.open(restored, 'r:') as bundle:
         offset = bundle.getmember(OVERLAY_PATHS[0]).offset_data
     with changed_archive.open('xb') as output:
@@ -334,6 +351,7 @@ def restore_guard_bundle(seed, scratch, release, restic, compose):
     for candidate, candidate_image, error in (
         (restored, wrong_image, 'manifest does not match'),
         (changed_archive, image_id, 'overlay bytes failed verification'),
+        (fifo, image_id, 'must be a small regular file'),
     ):
         rejected = subprocess.run([*overlay_cli, 'restore', candidate, candidate_image, directory, override],
                                   capture_output=True, text=True, timeout=30, check=False)
@@ -343,7 +361,8 @@ def restore_guard_bundle(seed, scratch, release, restic, compose):
     mounts = {str(directory / name): '/var/www/html/' + name for name in OVERLAY_PATHS}
     verify_guard_compose(compose, override, scratch, image_id, mounts)
     evidence = {'encrypted_backup_read_data': 'passed', 'archive_sha256': digest(data), 'wrong_image_rejected': True,
-                'changed_archive_rejected': True, 'app_and_cron_compose_mounts': 'passed'}
+                'changed_archive_rejected': True, 'nonregular_archive_rejected': True,
+                'app_and_cron_compose_mounts': 'passed'}
     return mounts, evidence
 
 
@@ -884,6 +903,7 @@ def main():
     target.add_argument('--signed-image', help='Gate a locally available official nextcloud:<version>-apache@sha256:<digest>')
     parser.add_argument('--chunked-request', action='store_true', help='Send the failed PUT without Content-Length.')
     parser.add_argument('--packaged-guard', action='store_true', help='Restore and test the guard on the signed image.')
+    parser.add_argument('--derived-image', help='Test the immutable ID of a local derivative of the pinned image.')
     parser.add_argument('--restic-bin', default='restic')
     parser.add_argument('--compose-bin', default='docker-compose')
     args = parser.parse_args()
@@ -891,6 +911,8 @@ def main():
         parser.error('--signed-image always tests both HTTP request framings')
     if args.packaged_guard and not args.signed_image:
         parser.error('--packaged-guard requires --signed-image')
+    if args.derived_image and not args.signed_image:
+        parser.error('--derived-image requires --signed-image')
     os.umask(0o077)
     require(STATE.is_dir() and not STATE.is_symlink() and STATE.stat().st_mode & 0o077 == 0,
             'Expected an owner-private transfer review state directory.')
@@ -902,6 +924,8 @@ def main():
         print(f'Private capacity evidence: {evidence}', flush=True)
         if args.signed_image:
             release = signed_image(args.signed_image)
+            if args.derived_image:
+                release = derived_review_image(release, args.derived_image)
             package_tools = (args.restic_bin, args.compose_bin) if args.packaged_guard else None
             with signed_fault_app(evidence, marker, release, package_tools) as (container, dav, identity, fixtures, package):
                 workflows = {}

@@ -90,6 +90,8 @@ Use the same private prerequisites as the signed release gate. The rehearsal bui
 
 The recovered app returned HTTP 500 for both capacity faults and kept the original SHA-256, file ID, ETag and modification time. Both signature checkers reported only the reviewed source changes. Keep the integrity reports active. Before a live release, include the artifact in the normal backup manifest, verify the actual production image and storage layout in a full isolated restore, and require a fresh signed release test on each upstream update. The package is bound to 35.0.4 and has no production activation step. [Nextcloud code signing](https://docs.nextcloud.com/server/stable/admin_manual/issues/code_signing.html)
 
+For an application image built on the official base, also pass `--derived-image sha256:<local-image-id>` alongside `--signed-image`. The gate confirms that the derivative extends the pinned base layer sequence and retains the same release. It verifies the installed core and DAV signatures before applying the recovered files in the fixture. The exact production media image passed this isolated test with new synthetic accounts, including both capacity faults and checks of the app and worker mounts. A full restore from the regular production backup and a test using the production filesystem layout are still open.
+
 ## Upstream references
 
 - [Nextcloud supported releases](https://github.com/nextcloud/server/wiki/Maintenance-and-Release-Schedule) and [official Docker image configuration](https://github.com/nextcloud/docker/blob/master/README.md)

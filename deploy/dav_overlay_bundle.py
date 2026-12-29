@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tarfile
 
@@ -39,7 +40,7 @@ def pack(container, archive):
     staging = archive.with_name(archive.name + '.sources')
     if archive.exists():
         raise FileExistsError(archive)
-    build(container, staging)
+    build(source['Id'], staging)
     payload = {MANIFEST: (json.dumps(expected, sort_keys=True) + '\n').encode()}
     payload.update({name: (staging / name).read_bytes() for name in SOURCES})
     with archive.open('xb') as stream, tarfile.open(fileobj=stream, mode='w', format=tarfile.USTAR_FORMAT) as bundle:
@@ -54,12 +55,13 @@ def restore(archive, image_id, directory, override):
     expected = manifest(image_id)
     names = {MANIFEST, *SOURCES}
     payload = {}
-    with archive.open('rb') as stream:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(archive, flags), 'rb') as stream:
         # The format is fixed and uncompressed. Enforce the overall bound before
         # parsing and read members by name without ever extracting filesystem paths.
-        if stream.seek(0, 2) > MAX_SIZE:
-            raise ValueError('The DAV overlay archive is too large.')
-        stream.seek(0)
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_SIZE:
+            raise ValueError('The DAV overlay archive must be a small regular file.')
         with tarfile.open(fileobj=stream, mode='r:') as bundle:
             for member in bundle:
                 if (member.name not in names or member.name in payload or member.type != tarfile.REGTYPE
