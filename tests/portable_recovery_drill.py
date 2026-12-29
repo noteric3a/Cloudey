@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Rehearse portable recovery with two offline runners and tiny synthetic data."""
 
+import argparse
+from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tarfile
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'deploy'))
+from dav_overlay_bundle import MANIFEST as OVERLAY_MANIFEST, restore
+from recovery_guard import GUARD_DIGEST, GUARD_MEMBER, MAX_GUARD_BYTES, extract
 from recovery_manifest import EXPECTED_PATHS, recovery_manifest
 
 IMAGE = 'restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a'
@@ -19,7 +24,6 @@ REFERENCE = 'ee-20000101T000000Z'
 APP_IMAGE = 'sha256:' + '1' * 64
 CONTENTS = {
     '/database.sql': b'-- synthetic database\n',
-    '/deployment.tar': b'synthetic deployment\n',
     '/app-image.tar': b'synthetic runtime\n',
     '/source/files/test.raw': bytes(range(256)),
     '/source/html/config/config.php': b'<?php /* synthetic */\n',
@@ -65,11 +69,38 @@ def report(result):
     return json.loads(result.stdout)
 
 
+def deployment_tar(guard):
+    deployment = BytesIO()
+    with tarfile.open(fileobj=deployment, mode='w', format=tarfile.GNU_FORMAT) as archive:
+        payloads = {'deployment-info': b'synthetic deployment\n'}
+        if guard is not None:
+            payloads[GUARD_MEMBER] = guard
+        for path, data in payloads.items():
+            member = tarfile.TarInfo(path)
+            member.size = len(data)
+            archive.addfile(member, BytesIO(data))
+    return deployment.getvalue()
+
+
 def main():
     assert sys.flags.dont_write_bytecode, 'Run with python3 -B.'
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--guard-archive', type=Path, help='Include a reviewed DAV guard archive in the drill.')
+    args = parser.parse_args()
+    guard = None
+    guard_digest = None
+    app_image = APP_IMAGE
+    if args.guard_archive:
+        with args.guard_archive.open('rb') as stream:
+            guard = stream.read(MAX_GUARD_BYTES + 1)
+        assert 0 < len(guard) <= MAX_GUARD_BYTES
+        with tarfile.open(fileobj=BytesIO(guard), mode='r:') as archive:
+            app_image = json.load(archive.extractfile(OVERLAY_MANIFEST))['image_id']
+        guard_digest = sha256(guard).hexdigest()
+    contents = {**CONTENTS, '/deployment.tar': deployment_tar(guard)}
     root = Path(tempfile.mkdtemp(prefix='clouddrive-portable-qa-', dir='/dev/shm'))
     parent = root / 'content'
-    for location, data in CONTENTS.items():
+    for location, data in contents.items():
         fixture = parent / location[1:]
         fixture.parent.mkdir(parents=True, exist_ok=True)
         fixture.write_bytes(data)
@@ -80,7 +111,7 @@ def main():
         password.touch(mode=0o600, exist_ok=False)
         password.write_text(secrets.token_urlsafe() + '\n')
 
-    prefix = f'ee-clouddrive-qa-portable-{int(time.time())}'
+    prefix = 'ee-clouddrive-qa-portable-' + secrets.token_hex(5)
     builder, copier, rescue = (prefix + suffix for suffix in ('-build', '-copy', '-rescue'))
     shared = [(root / 'portable', '/portable', False), (root / 'secrets', '/secrets', True)]
     start(builder, [(root / 'primary', '/primary', False), *shared,
@@ -90,13 +121,13 @@ def main():
                        ('runtime', '/app-image.tar'), ('unrelated', '/other.txt')):
         tags = ['--tag', f'{REFERENCE},{kind}']
         if kind == 'runtime':
-            tags = ['--tag', 'app-image-' + APP_IMAGE.split(':')[1]]
+            tags = ['--tag', 'app-image-' + app_image.split(':')[1]]
         restic(builder, '/primary', 'backup', '--stdin', '--stdin-filename', path, *tags,
-               data=CONTENTS.get(path, b'unrelated synthetic data'))
+               data=contents.get(path, b'unrelated synthetic data'))
     restic(builder, '/primary', 'backup', '--tag', f'{REFERENCE},files', *sorted(EXPECTED_PATHS['files']))
     catalog = json.loads(restic(builder, '/primary', 'snapshots', '--json'))
     relevant = [row for row in catalog if set(row['tags']).intersection(EXPECTED_PATHS)]
-    receipt = json.dumps(recovery_manifest(relevant, REFERENCE, APP_IMAGE, 'structure')).encode()
+    receipt = json.dumps(recovery_manifest(relevant, REFERENCE, app_image, 'structure', guard_digest)).encode()
     restic(builder, '/primary', 'backup', '--stdin', '--stdin-filename', '/verified-recovery-set.json',
            '--tag', f'{REFERENCE},verified', data=receipt)
     source_id = json.loads(restic(builder, '/primary', 'cat', 'config'))['id']
@@ -108,6 +139,7 @@ def main():
     source = ['--source', '/primary', '--source-password-file', '/secrets/source']
     first = report(portable(copier, 'copy', *credentials, *source, '--initialize'))
     assert first['repository_id'] != source_id and first['verification'] == 'all-data'
+    assert first.get(GUARD_DIGEST) == guard_digest
     assert len(first['snapshots']) == 5
     assert all(row['id'] != row['original'] for row in first['snapshots'].values())
     assert report(portable(copier, 'copy', *credentials, *source)) == first
@@ -131,9 +163,18 @@ def main():
     assert report(portable(rescue, 'verify', *credentials)) == first
     roles = {'/database.sql': 'database', '/deployment.tar': 'deployment', '/app-image.tar': 'runtime_image',
              '/verified-recovery-set.json': 'receipt'}
-    for path, original in {**CONTENTS, '/verified-recovery-set.json': receipt}.items():
+    for path, original in {**contents, '/verified-recovery-set.json': receipt}.items():
         snapshot = first['snapshots'][roles.get(path, 'files')]['id']
         assert restic(rescue, '/portable', 'dump', snapshot, path) == original
+    restored_deployment = restic(rescue, '/portable', 'dump', first['snapshots']['deployment']['id'], '/deployment.tar')
+    extracted_guard = root / GUARD_MEMBER
+    assert extract(BytesIO(restored_deployment), expected=guard_digest or '-', output=extracted_guard) == (guard is not None)
+    if guard is not None:
+        assert extracted_guard.read_bytes() == guard
+        restore(extracted_guard, app_image, root / 'guard-mounts', root / 'guard.compose.json')
+        print('Restored the original reviewed guard bundle and rendered its read-only mounts without the primary repository.')
+    else:
+        assert not extracted_guard.exists()
     print('Verified five portable snapshots, interrupted-copy recovery, idempotent retry, wrong-password rejection and source-free byte recovery.')
     print(f'Synthetic fixture retained at {root}.')
 

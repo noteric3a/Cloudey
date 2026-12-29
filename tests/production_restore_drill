@@ -57,10 +57,12 @@ else
     reference=ee-20261229T012859Z
 fi
 "${backup[@]}" snapshots --tag "$reference" --json | "${verify_inputs[@]}" select "$state" "$mode" > "$state/snapshot-selection"
-read -r app_image database_snapshot file_snapshot deployment_snapshot < "$state/snapshot-selection"
+read -r app_image database_snapshot file_snapshot deployment_snapshot guard_sha256 < "$state/snapshot-selection"
 
 # Backups record the running backend images. Older sets only have the archived pins.
 if test "$deployment_snapshot" != -; then
+    "${backup[@]}" dump "$deployment_snapshot" /deployment.tar |
+        python3 -IB deploy/restore_dav_guard.py prepare --expected "$guard_sha256" --image "$app_image" --state "$state"
     "${backup[@]}" dump "$deployment_snapshot" /deployment.tar |
         tar --extract --to-stdout --file=- deployment-info > "$state/deployment-images"
     grep -Fxq "Application image $app_image" "$state/deployment-images"
@@ -69,6 +71,7 @@ if test "$deployment_snapshot" != -; then
             tar --extract --to-stdout --file=- deploy/images.env >> "$state/deployment-images"
     fi
 else
+    test "$guard_sha256" = -
     cat > "$state/deployment-images" <<'IMAGES'
 DB_IMAGE=mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
 CACHE_IMAGE=redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
@@ -77,6 +80,10 @@ fi
 backend_images=$(python3 -IB deploy/recovery_runtime.py select < "$state/deployment-images")
 read -r database_image cache_image <<< "$backend_images"
 docker image inspect "$app_image" "$database_image" "$cache_image" >/dev/null
+restore_roles=(app)
+if test "$guard_sha256" != -; then
+    restore_roles+=(cron)
+fi
 database_bytes=$("${backup[@]}" stats --mode restore-size --json "$database_snapshot" |
     python3 -IB -c 'import json,sys; print(int(json.load(sys.stdin)["total_size"]))')
 "${backup[@]}" ls --json "$file_snapshot" |
@@ -103,9 +110,20 @@ RESTORE_APP_IMAGE=$app_image
 RESTORE_DB_IMAGE=$database_image
 RESTORE_CACHE_IMAGE=$cache_image
 ENV
+recovery_subnet=$(python3 -IB tests/recovery_subnets.py 1)
+cat > "$state/recovery-network.yaml" <<YAML
+networks:
+  isolated:
+    ipam:
+      config:
+        - subnet: "$recovery_subnet"
+YAML
 compose=(env -u RESTORE_APP_IMAGE -u RESTORE_DB_IMAGE -u RESTORE_CACHE_IMAGE -u RESTORE_STATE -u RESTORE_PROJECT \
          "$compose_binary" --project-name "$project" --env-file "$state/recovery.env" \
-         --file compose.recovery.yaml --file compose.recovery.nvme.yaml)
+         --file compose.recovery.yaml --file compose.recovery.nvme.yaml --file "$state/recovery-network.yaml")
+if test "$guard_sha256" != -; then
+    compose+=(--file compose.recovery.guard-worker.yaml --file "$state/guard.compose.json")
+fi
 test -z "$(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}}')"
 test -z "$(docker volume ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}')"
 test -z "$(docker network ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}')"
@@ -134,10 +152,9 @@ halt_clone() {
     exit "$result"
 }
 trap halt_clone EXIT
-"${compose[@]}" create seed db cache app
+"${compose[@]}" create seed db cache
 seed_id=$("${compose[@]}" ps -aq seed)
 db_id=$("${compose[@]}" ps -aq db)
-app_id=$("${compose[@]}" ps -aq app)
 test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{.HostConfig.NetworkMode}}' "$seed_id")" = "$project none"
 
 assert_declared_mounts() {
@@ -154,7 +171,6 @@ assert len(mounts)==len(expected) and all(mount["Source"]=="ee-nvme" and mount["
 }
 assert_declared_mounts "$seed_id" /var/www/html=html /srv/clouddrive=files
 assert_declared_mounts "$db_id" /var/lib/mysql=database
-assert_declared_mounts "$app_id" /var/www/html=html /srv/clouddrive=files
 test "$(docker network inspect "${project}_isolated" --format '{{.Internal}}')" = true
 "${compose[@]}" up -d --no-recreate --wait seed db cache
 
@@ -242,13 +258,31 @@ if ! {
 fi
 flock -u "$backup_fd"
 exec {backup_fd}>&-
-"${compose[@]}" up -d --no-recreate --wait app
+
+# Seed the base image before Docker can attach read-only file binds under its webroot.
+"${compose[@]}" create --no-recreate "${restore_roles[@]}"
+app_id=$("${compose[@]}" ps -aq app)
+assert_declared_mounts "$app_id" /var/www/html=html /srv/clouddrive=files
+if test "$guard_sha256" != -; then
+    cron_id=$("${compose[@]}" ps -aq cron)
+    assert_declared_mounts "$cron_id" /var/www/html=html /srv/clouddrive=files
+    test "$(docker inspect --format '{{.HostConfig.NetworkMode}} {{json .Config.Entrypoint}} {{.HostConfig.ReadonlyRootfs}}' "$cron_id")" = \
+        'none ["/bin/sleep","3600"] true'
+fi
+"${compose[@]}" up -d --no-recreate --wait "${restore_roles[@]}"
 assert_mounted_fixture "$app_id" html /var/www/html
 assert_mounted_fixture "$app_id" files /srv/clouddrive
 test "$(docker inspect --format '{{.Image}}' "$app_id")" = "$app_image"
 test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$app_id")" = "$project"
 test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$app_id")" = 0
 test "$(docker network inspect "${project}_isolated" --format '{{.Internal}}')" = true
+if test "$guard_sha256" != -; then
+    test "$(docker inspect --format '{{.Image}}' "$cron_id")" = "$app_image"
+    assert_mounted_fixture "$cron_id" html /var/www/html
+    assert_mounted_fixture "$cron_id" files /srv/clouddrive
+    python3 -IB deploy/restore_dav_guard.py verify --expected "$guard_sha256" --app "$app_id" \
+        --cron "$cron_id" --state "$state"
+fi
 app_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$app_id")
 app_subnet=$(docker network inspect "${project}_isolated" --format '{{(index .IPAM.Config 0).Subnet}}')
 "${compose[@]}" exec -T -u www-data seed php -r 'require "/usr/src/nextcloud/version.php"; echo $OC_VersionString;' > "$state/image-version"
@@ -393,6 +427,7 @@ with (directory / 'drill-result.json').open('x') as record:
     receipt = directory / 'receipt-id'
     json.dump({'status': 'verified', 'reference': selection['reference'], 'snapshots': selection['snapshots'],
                'receipt': receipt.read_text().strip() if receipt.exists() else None,
+               'dav_guard_sha256': selection.get('dav_guard_sha256'),
                'nvme_fixture': (directory / 'fixture-path').read_text().strip(),
                'nextcloud': status['versionstring'], 'raw_bytes': size, 'raw_sha256': wanted,
                'browser_files': 'passed', 'archive_scope': scope, 'database_scope': database_scope}, record, indent=2)

@@ -10,8 +10,10 @@ import posixpath
 import re
 import subprocess
 import sys
+import tarfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from recovery_guard import GUARD_DIGEST, read_guard, receipt_guard_digest
 from recovery_manifest import EXPECTED_PATHS
 
 
@@ -36,9 +38,13 @@ class Repository:
     path: str
     password: str
 
-    def run(self, *args):
+    def invocation(self, *args):
         argv = [*self.command, '--no-cache', '--repo', self.path, '--password-file', self.password, *args]
         env = {key: value for key, value in os.environ.items() if not key.startswith('RESTIC_')}
+        return argv, env
+
+    def run(self, *args):
+        argv, env = self.invocation(*args)
         result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False)
         if result.returncode:
             raise RecoveryError(f'Restic {args[0]} failed (exit {result.returncode}).')
@@ -51,6 +57,16 @@ class Repository:
 
     def catalog(self):
         return json.loads(self.run('snapshots', '--json', '--no-lock'))
+
+    def verify_deployment(self, snapshot, expected_guard):
+        argv, env = self.invocation('dump', '--no-lock', snapshot, '/deployment.tar')
+        with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as loader:
+            try:
+                read_guard(loader.stdout, expected_guard)
+            except (OSError, ValueError, tarfile.TarError) as error:
+                raise RecoveryError('Deployment archive verification failed. ' + str(error)) from None
+            require(loader.wait() == 0, 'Restic could not read the deployment archive.')
 
 
 def member(rows, tags, paths, role):
@@ -86,6 +102,7 @@ def recovery_set(repo, reference, *, copied):
         id_field = 'id'
     require(all(members[role][id_field] == snapshot_id for role, snapshot_id in manifest['snapshots'].items()),
             'Recovery receipt IDs do not match the repository catalog.')
+    repo.verify_deployment(members['deployment']['id'], receipt_guard_digest(manifest))
     return manifest, raw_receipt, members
 
 
@@ -162,13 +179,16 @@ def main():
             require(after['original'] == before['id'] and after['tree'] == before['tree']
                     and after['time'] == before['time'], f'The copied {role} snapshot differs from the source.')
     dest.run('check', '--read-data')
-    print(json.dumps({
+    report = {
         'reference': args.reference,
         'repository_id': dest.identity(),
         'verification': 'all-data',
         'application_image': manifest['application_image'],
         'snapshots': {role: {'id': row['id'], 'original': row['original']} for role, row in members.items()},
-    }, indent=2, sort_keys=True))
+    }
+    if GUARD_DIGEST in manifest:
+        report[GUARD_DIGEST] = manifest[GUARD_DIGEST]
+    print(json.dumps(report, indent=2, sort_keys=True))
 
 
 if __name__ == '__main__':

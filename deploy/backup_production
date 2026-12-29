@@ -98,7 +98,16 @@ backends=$(observe_backends)
 read -r database_id database_image database_image_id _ cache_image cache_image_id <<< "$backends"
 test "$(docker image inspect --format '{{.Id}}' "$database_image")" = "$database_image_id"
 test "$(docker image inspect --format '{{.Id}}' "$cache_image")" = "$cache_image_id"
-test "$(docker inspect --format '{{.Image}}' "$cron")" = "$app_image_id"
+capture=$(mktemp -d "$state/deployment-$reference-XXXXXXXX")
+guard=(python3 -IB deploy/dav_overlay_bundle.py backup-state "$app" "$cron" "$app_image_id")
+guard_state=$("${guard[@]}" "$capture/guard-runtime.tar")
+read -r captured_app captured_cron guard_sha256 <<< "$guard_state"
+receipt_guard=()
+archive_members=(deployment-info)
+if [[ $guard_sha256 != - ]]; then
+    receipt_guard=("$guard_sha256")
+    archive_members+=(guard-runtime.tar)
+fi
 # Retain each custom runtime image on the independent disk once, before the
 # application leaves service. A restore can load the verified image offline.
 image_tag="app-image-${app_image_id#sha256:}"
@@ -113,9 +122,9 @@ fi
 # The local custom apps are service bind mounts. Capture the deployment files
 # currently in use, including edits, while keeping private state out of Git.
 printf 'Base commit %s\nApplication image %s\nDatabase image %s\nCache image %s\n' \
-    "$(git rev-parse HEAD)" "$app_image_id" "$database_image" "$cache_image" > "$state/deployment-info"
+    "$(git rev-parse HEAD)" "$app_image_id" "$database_image" "$cache_image" > "$capture/deployment-info"
 git ls-files --cached --others --exclude-standard -z -- apps deploy 'compose*.yaml' README.md DEVELOPMENT.md docs tests |
-    tar --create --file=- --null --files-from=- --directory="$state" deployment-info |
+    tar --create --file=- --null --files-from=- --directory="$capture" "${archive_members[@]}" |
     "${restic[@]}" backup --stdin --stdin-filename=deployment.tar --tag "$reference" --tag deployment
 
 # Nginx receives SIGQUIT and drains admitted uploads. Abort the capture if
@@ -134,7 +143,9 @@ stop_idle_scheduler
 test "$(docker inspect --format '{{.State.ExitCode}}' "$app")" = 0
 
 # The database and files are captured with every Nextcloud writer stopped.
-if [[ $(observe_backends) != "$backends" || $(docker inspect --format '{{.Image}}' "$app") != "$app_image_id" ]]; then
+if [[ $(observe_backends) != "$backends" ||
+      $(docker inspect --format '{{.Id}} {{.Image}}' "$app") != "$captured_app $app_image_id" ||
+      $(docker inspect --format '{{.Id}} {{.Image}}' "$cron") != "$captured_cron $app_image_id" ]]; then
     printf '%s\n' 'Cloudey runtime changed during backup. Retry with the release idle.' >&2
     exit 1
 fi
@@ -147,6 +158,10 @@ docker exec "$database_id" sh -ec '
 resume_web
 web_stopped=no
 write_record backup-window.json running "$reference"
+if [[ $("${guard[@]}") != "$guard_state" ]]; then
+    printf '%s\n' 'Cloudey DAV runtime changed while capturing the recovery set.' >&2
+    exit 1
+fi
 
 verification=structure
 if [[ "${1:-}" == --verify-read ]]; then
@@ -156,7 +171,10 @@ else
     "${restic[@]}" check
 fi
 manifest="$("${restic[@]}" snapshots --tag "$reference" --json |
-    python3 -IB deploy/recovery_manifest.py "$reference" "$app_image_id" "$verification")"
+    python3 -IB deploy/recovery_manifest.py "$reference" "$app_image_id" "$verification" "${receipt_guard[@]}")"
+deployment_snapshot=$(python3 -IB -c 'import json,sys; print(json.load(sys.stdin)["snapshots"]["deployment"])' <<< "$manifest")
+"${restic[@]}" dump "$deployment_snapshot" /deployment.tar |
+    python3 -IB deploy/recovery_guard.py extract --expected "$guard_sha256" --output "$capture/verified-guard-runtime.tar"
 printf '%s\n' "$manifest" |
     "${restic[@]}" backup --stdin --stdin-filename=verified-recovery-set.json --tag "$reference" --tag verified
 receipt="$("${restic[@]}" snapshots --tag "$reference,verified" --json | python3 -IB -c '

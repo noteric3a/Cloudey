@@ -10,8 +10,10 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tarfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_dav_overlay import SOURCES, build
 
 
@@ -40,14 +42,22 @@ def inspect_source(container):
 
 
 def write_bundle(archive, expected, files):
+    data = bundle_bytes(expected, files)
+    with archive.open('xb') as stream:
+        stream.write(data)
+
+
+def bundle_bytes(expected, files):
     payload = {MANIFEST: (json.dumps(expected, sort_keys=True) + '\n').encode()}
     payload.update(files)
-    with archive.open('xb') as stream, tarfile.open(fileobj=stream, mode='w', format=tarfile.USTAR_FORMAT) as bundle:
+    output = BytesIO()
+    with tarfile.open(fileobj=output, mode='w', format=tarfile.USTAR_FORMAT) as bundle:
         for name, data in payload.items():
             member = tarfile.TarInfo(name)
             member.size = len(data)
             member.mode = 0o444
             bundle.addfile(member, BytesIO(data))
+    return output.getvalue()
 
 
 def pack(container, archive):
@@ -64,6 +74,14 @@ def capture(app, cron, archive):
     sources = [inspect_source(role) for role in (app, cron)]
     if sources[0]['Id'] == sources[1]['Id'] or sources[0]['Image'] != sources[1]['Image']:
         raise ValueError('Guard capture requires distinct app and cron containers on the same image.')
+    data = capture_bytes(sources)
+    with archive.open('xb') as output:
+        output.write(data)
+
+
+def capture_bytes(sources):
+    if any(f'NEXTCLOUD_VERSION={RELEASE}' not in source['Config']['Env'] for source in sources):
+        raise ValueError(f'The reviewed guard is tied to Nextcloud {RELEASE}.')
     expected = manifest(sources[0]['Image'])
     targets = {f'/var/www/html/{name}': name for name in SOURCES}
     observed = []
@@ -82,7 +100,42 @@ def capture(app, cron, archive):
             if len(data) > MAX_SIZE or hashlib.sha256(data).hexdigest() != expected['sha256'][name]:
                 raise ValueError(f'The running guard bytes failed verification for {name}.')
             files[name] = data
-    write_bundle(archive, expected, files)
+    return bundle_bytes(expected, files)
+
+
+def backup_state(app, cron, image_id, archive):
+    """Observe the exact running DAV state, and optionally retain its reviewed overlay."""
+    if not IMAGE_ID.fullmatch(image_id):
+        raise ValueError('An immutable local Docker image ID is required.')
+    sources = json.loads(subprocess.check_output(['docker', 'container', 'inspect', app, cron]))
+    app_source, cron_source = sources
+    if (app_source['Id'] == cron_source['Id'] or any(source['Image'] != image_id
+            or not source['State']['Running'] or source['State']['Paused'] for source in sources)):
+        raise ValueError('The running app and cron must be distinct containers on the selected image.')
+    targets = {name: Path('/var/www/html') / name for name in SOURCES}
+    image_files = {name: Path('/usr/src/nextcloud') / name for name in SOURCES}
+    parents = {str(path) for target in targets.values() for path in target.parents if str(path) != '/var/www/html'}
+    parents.update(str(path) for target in image_files.values() for path in (target, *target.parents))
+    mounts = {mount['Destination'] for source in sources for mount in source['Mounts']}
+    mounts.update(path for source in sources for path in (source['HostConfig'].get('Tmpfs') or {}))
+    if mounts & parents:
+        raise ValueError('A separate mount covers the DAV runtime directory. Its contents need their own recovery support.')
+    digest = '-'
+    if mounts & {str(target) for target in targets.values()}:
+        data = capture_bytes(sources)
+        digest = hashlib.sha256(data).hexdigest()
+        if archive is not None:
+            with archive.open('xb') as output:
+                output.write(data)
+    else:
+        for source in sources:
+            for name, target in targets.items():
+                shipped, running = subprocess.check_output([
+                    'docker', 'exec', source['Id'], 'sha256sum', str(image_files[name]), str(target),
+                ], text=True).splitlines()
+                if shipped.split()[0] != running.split()[0]:
+                    raise ValueError(f'The running DAV file {name} differs from its image without a reviewed mount.')
+    return app_source['Id'], cron_source['Id'], digest
 
 
 def restore(archive, image_id, directory, override):
@@ -145,6 +198,11 @@ def main():
     live.add_argument('app')
     live.add_argument('cron')
     live.add_argument('archive', type=Path)
+    backup = commands.add_parser('backup-state', help='Verify and optionally archive the running DAV deployment')
+    backup.add_argument('app')
+    backup.add_argument('cron')
+    backup.add_argument('image_id')
+    backup.add_argument('archive', type=Path, nargs='?')
     materialize = commands.add_parser('restore', help='Verify an archive and render a review Compose override')
     materialize.add_argument('archive', type=Path)
     materialize.add_argument('image_id')
@@ -155,6 +213,8 @@ def main():
         pack(args.container, args.archive)
     elif args.command == 'capture':
         capture(args.app, args.cron, args.archive)
+    elif args.command == 'backup-state':
+        print(*backup_state(args.app, args.cron, args.image_id, args.archive))
     else:
         restore(args.archive, args.image_id, args.directory, args.override)
 
