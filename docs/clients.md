@@ -40,6 +40,8 @@ Use a file’s menu to download it for offline use. For a complete folder, open 
 
 To give someone read-only access to a folder, open its **Sharing** tab, tap **Add users and teams** and select their Nextcloud account. Choose **View only**, enable **Allow download and sync** if they should be able to save a copy, and tap **Send share**. Ask the recipient to sign in through Tailscale and open the shared folder in their file list. [Nextcloud sharing guide](https://docs.nextcloud.com/server/stable/user_manual/en/files/sharing.html)
 
+If Android reports an upload conflict, open **Resolve conflict** and select both **Local file** and **Server file** to keep the two versions. The Android client gives the incoming copy a numbered name. A file queued offline can wait for Android’s scheduled upload check after reconnecting. [Android staging results](android-staging.md#keep-both-files-after-an-android-upload-conflict)
+
 The native staging client on Android 16 passed sign-in, checksum-verified uploads and offline preview. Android Files shared two images into a chosen Nextcloud folder, and both uploads retained their names and exact bytes. One camera upload waited through the metered interval. The background worker uploaded a new photo on unmetered Wi-Fi and, in a separate trial, automatically retried an interrupted upload about 14 minutes after the interruption ended. Both ran with Android's home screen visible. In an isolated HTTPS test, the app rejected the untrusted certificate, then accepted the public CA installed in Android and downloaded the exact test file. Repeat the camera, power management, biometric and production Tailscale checks on a physical phone. [Android staging results](android-staging.md)
 
 ## Mac and Windows

@@ -29,6 +29,14 @@ Android logged the scheduled rescan at 823.17 seconds after fixture injection be
 - Enrolled an emulator-generated fingerprint and used it to unlock Android's device lock. The Nextcloud app's **Device credentials** setting separately prompted for verification after relaunch. The downloaded text preview stayed hidden until the simulated fingerprint was accepted, then opened in airplane mode with the staging route disconnected. This covers the Android and Nextcloud lock integration under emulation. [Android emulator fingerprint controls](https://developer.android.com/studio/run/emulator-console)
 - Interrupted the official Android app's upload of a 262,144-byte fixture after 16,384 bytes of the request body reached staging. The final filename returned HTTP 404, and the app listed the transfer under **Failed/pending restart**. After restoring the same route, tapping the failed row retried the upload. The app listed it under **Completed**. SHA-256 matched at the server and on the original local file. Byte-level resume remains unverified.
 
+## Keep both files after an Android upload conflict
+
+An independent WebDAV session created a text file in a new staging folder. The official Android app tried to upload a different local file under the same name while online. The server original still matched its SHA-256, and the app posted **File upload conflict**. In **Resolve conflict**, both **Local file** and **Server file** were selected before confirming. Android uploaded a numbered copy. The original on staging and the local source on Android still matched their initial SHA-256 checksums, and the numbered copy matched the local source. The private test relay was configured to refuse writes to the generated original. It saw no such write attempt. [Nextcloud Android conflict controls](https://nextcloud.com/blog/nextcloud-for-android-3-11-0-brings-better-auto-upload-and-over-160-other-improvements/)
+
+### Conflict after an offline upload
+
+A second file showed **Pending operation** with airplane mode enabled and the staging route disconnected. While it waited, the separate WebDAV session created a different file at the same path. After Wi-Fi and the staging route returned, Android’s WorkManager deferred an early test invocation until its scheduled run. The app had reported the conflict by 11 minutes and 49 seconds after creation of the competing server file. Selecting both versions produced the numbered copy 12 minutes and 15 seconds after that creation, including time to confirm the dialog. The staging original, phone source and numbered copy all matched their respective hashes. The relay saw no attempt to write to the original. [Nextcloud Android offline worker scheduling](https://github.com/nextcloud/android/blob/35.1.1/app/src/main/java/com/nextcloud/client/jobs/BackgroundJobManagerImpl.kt#L425-L442)
+
 ## Folder cache and reconnect
 
 The folder row’s **Sync all** action cached three files at the root and at two nested depths. Each cache file matched the staged SHA-256. With airplane mode enabled and the private staging route disconnected, the app preserved the folder hierarchy and opened all three text previews. [Android client’s nested sync operation](https://github.com/nextcloud/android/blob/35.1.1/app/src/main/java/com/owncloud/android/ui/helpers/FileOperationsHelper.java#L905-L929)
@@ -64,6 +72,10 @@ The setup helper, Android guest and local relay are stopped. The test account, g
 | Camera-folder PNG uploaded in the background | `ce167b231149d427a98d689e9c74942e08cff3321b66216ece02d60f4a851ae1` |
 | Camera-folder PNG retried automatically in the background | `1413bad35a121a852755fdb58436ad2b2b4c72de9b177b6d7f4fc8cd8c86d988` |
 | Interrupted and retried native upload | `7a3262fdb4f0df6989b00260c7bdbac43f347ef981ccf8a545557231ab638d12` |
+| Remote original preserved after an Android upload conflict | `1587e594a8ad58e9b8e6d6e2e63ede28955b2e57f14e13f0c55bd1dceb87c32a` |
+| Android source and numbered upload after the conflict | `cd8a10d28f6ddf4c0e7db84acf5ef15d5a1aac501c6a8344b6603c4ff6bfc7da` |
+| Remote original preserved after a queued Android upload conflict | `b61e8b57f8294d39b63ad52cd63f3e0f0fdbfe1a6e4b792e8f6324341c28cfbe` |
+| Android source and numbered copy after the queued conflict | `53eebd47264500a5e8795fcfa25edb34f42682a17081c839d22731f72377a495` |
 | Root folder note cached offline | `3cb462f8b66093d075a3e508cf3d3b3fe75fb95a84a07f6ea84f93112b9e8486` |
 | First-level nested note cached offline | `0654e5e9321cd96024ee28304547c5bec3b8d3ae05260de36bab439cd2183770` |
 | Second-level nested note cached offline | `67de46804fc20b069d7c987cc6f7bb3d9d48ce05cfa132ac508d6469174c41ea` |
