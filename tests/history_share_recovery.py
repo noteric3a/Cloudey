@@ -16,6 +16,11 @@ from history_smoke import metadata, put
 from sharing_smoke import Shares, link_credentials, verify_expiration
 from webdav_smoke import Credentials, SmokeError, WebDav, digest, member, require
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy'))
+from portable_recovery import IMAGE_PATH, RECEIPT_PATH, RecoveryError, member as recovery_member
+from recovery_guard import receipt_guard_digest
+from recovery_manifest import EXPECTED_PATHS
+
 
 DENIED = (401, 403, 404)
 
@@ -156,7 +161,30 @@ def prepare(state, dav, container):
     print('Source revisions, read-only recipient and protected link verified before capture.', flush=True)
 
 
+def snapshot_evidence(state):
+    snapshots = json.loads((state / 'snapshot.json').read_text())
+    receipt_path = state / 'recovered/receipt.json'
+    if not receipt_path.exists():
+        require(len(snapshots) == 1 and re.fullmatch('[a-f0-9]{64}', snapshots[0].get('id', '')) is not None,
+                'Expected one authenticated snapshot in the isolated repository.')
+        return {'snapshot_id': snapshots[0]['id']}
+
+    receipt = json.loads(receipt_path.read_text())
+    reference = receipt['reference']
+    image = receipt['application_image']
+    require(len(snapshots) == 5 and receipt['schema'] == 1 and receipt['verification'] == 'all-data'
+            and receipt_guard_digest(receipt) is not None and re.fullmatch('sha256:[a-f0-9]{64}', image),
+            'Expected a guarded receipt and its five authenticated snapshots.')
+    selected = {role: recovery_member(snapshots, {reference, role}, paths, role)['id']
+                for role, paths in EXPECTED_PATHS.items()}
+    require(selected == receipt['snapshots'], 'Guarded receipt differs from the recovery catalog.')
+    recovery_member(snapshots, {'app-image-' + image.removeprefix('sha256:')}, {IMAGE_PATH}, 'runtime image')
+    receipt_id = recovery_member(snapshots, {reference, 'verified'}, {RECEIPT_PATH}, 'receipt')['id']
+    return {'snapshot_id': receipt_id, 'guarded_recovery_set': selected}
+
+
 def verify(state, dav):
+    evidence = snapshot_evidence(state)
     status = json.loads((state / 'restored-status.json').read_text())
     require(status['installed'] and not status['maintenance'] and not status['needsDbUpgrade'],
             'The recovered Nextcloud is not ready.')
@@ -178,11 +206,8 @@ def verify(state, dav):
     dav.checksum(current_path, owner, current['size'], current['sha256'])
     assert_share(shares, users, fixture, older['size'], older['sha256'])
 
-    snapshots = json.loads((state / 'snapshot.json').read_text())
-    require(len(snapshots) == 1 and re.fullmatch('[a-f0-9]{64}', snapshots[0].get('id', '')) is not None,
-            'Expected one authenticated snapshot in the isolated repository.')
     with (state / 'result.json').open('x') as output:
-        json.dump({'nextcloud': status['versionstring'], 'snapshot_id': snapshots[0]['id'],
+        json.dump({'nextcloud': status['versionstring'], **evidence,
                    'revision_sizes': [older['size'], current['size']],
                    'revision_sha256': [older['sha256'], current['sha256']],
                    'older_revision_restored': True, 'displaced_revision_retained': True,
@@ -206,5 +231,5 @@ if __name__ == '__main__':
             verify(state, dav)
         else:
             raise SmokeError('Unknown recovery drill phase.')
-    except SmokeError as error:
+    except (SmokeError, RecoveryError) as error:
         raise SystemExit(str(error)) from None

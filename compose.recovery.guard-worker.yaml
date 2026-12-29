@@ -1,0 +1,28 @@
+# Observe the recovered worker's code without scheduling jobs in the clone.
+services:
+  cron:
+    image: ${RESTORE_APP_IMAGE:?}
+    pull_policy: never
+    entrypoint: ["/bin/sleep", "3600"]
+    command: []
+    stop_signal: SIGTERM
+    network_mode: none
+    user: "33:33"
+    read_only: true
+    volumes:
+      - type: volume
+        source: rehearsal-nvme
+        target: /var/www/html
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: CloudDriveRecoveryDrills/${RESTORE_PROJECT:?}/html
+      - type: volume
+        source: rehearsal-nvme
+        target: /srv/clouddrive
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: CloudDriveRecoveryDrills/${RESTORE_PROJECT:?}/files
+    mem_limit: 192m
+    pids_limit: 32

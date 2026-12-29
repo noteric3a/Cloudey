@@ -6,6 +6,9 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy'))
+from recovery_guard import receipt_guard_digest
+
 
 INITIAL_REFERENCE = 'ee-20261229T012859Z'
 INITIAL_IMAGE = 'sha256:a67bfa4bfeca452cfe8897f5e4a5867bdfc6e3fc3443ecbfaa7a4d85abea86c7'
@@ -26,9 +29,11 @@ def selected_snapshots(directory, mode):
     rows = json.load(sys.stdin)
     paths = {'database': {'/database.sql'}, 'files': FILE_ROOTS}
     ids = {}
+    guard = None
     if mode == '--latest':
         manifest = json.loads((directory / 'receipt.json').read_bytes())
         assert manifest['schema'] == 1 and manifest['verification'] in {'structure', 'all-data'}
+        guard = receipt_guard_digest(manifest)
         paths = {**paths, 'files': FILE_ROOTS | {'/source/html/themes'}, 'deployment': {'/deployment.tar'}}
         receipt = (directory / 'receipt-id').read_text().strip()
         (receipt_row,) = [row for row in rows if row['id'] == receipt]
@@ -53,7 +58,8 @@ def selected_snapshots(directory, mode):
         assert ids == manifest['snapshots'], 'Verified receipt differs from the repository catalog.'
     with (directory / 'snapshot-selection.json').open('x') as output:
         json.dump(manifest, output, indent=2)
-    print(manifest['application_image'], ids['database'], ids['files'], ids.get('deployment', '-'))
+    print(manifest['application_image'], ids['database'], ids['files'], ids.get('deployment', '-'),
+          guard or '-')
 
 
 def archive_scope(directory, available, database_bytes):

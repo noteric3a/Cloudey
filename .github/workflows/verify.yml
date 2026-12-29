@@ -18,3 +18,5 @@ jobs:
         run: python3 -IB tests/check_source.py
       - name: Test NAS alerts with simulated readings
         run: python3 -IB tests/root_pressure_alerts.py
+      - name: Test guarded deployment archive verification
+        run: python3 -IB tests/recovery_guard_smoke.py
