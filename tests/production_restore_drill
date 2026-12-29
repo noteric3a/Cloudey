@@ -59,21 +59,23 @@ fi
 "${backup[@]}" snapshots --tag "$reference" --json | "${verify_inputs[@]}" select "$state" "$mode" > "$state/snapshot-selection"
 read -r app_image database_snapshot file_snapshot deployment_snapshot < "$state/snapshot-selection"
 
-# Use the archived database and cache pins for new recovery sets.
+# Backups record the running backend images. Older sets only have the archived pins.
 if test "$deployment_snapshot" != -; then
     "${backup[@]}" dump "$deployment_snapshot" /deployment.tar |
-        tar --extract --to-stdout --file=- deploy/images.env deployment-info > "$state/deployment-images"
+        tar --extract --to-stdout --file=- deployment-info > "$state/deployment-images"
     grep -Fxq "Application image $app_image" "$state/deployment-images"
+    if ! grep -Eq '^(Database image|Cache image)' "$state/deployment-images"; then
+        "${backup[@]}" dump "$deployment_snapshot" /deployment.tar |
+            tar --extract --to-stdout --file=- deploy/images.env >> "$state/deployment-images"
+    fi
 else
     cat > "$state/deployment-images" <<'IMAGES'
 DB_IMAGE=mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
 CACHE_IMAGE=redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
 IMAGES
 fi
-database_image=$(sed -nE 's/^DB_IMAGE=(mariadb:[[:alnum:]_.-]+@sha256:[a-f0-9]{64})$/\1/p' "$state/deployment-images")
-cache_image=$(sed -nE 's/^CACHE_IMAGE=(redis:[[:alnum:]_.-]+@sha256:[a-f0-9]{64})$/\1/p' "$state/deployment-images")
-[[ "$database_image" =~ ^mariadb:[a-zA-Z0-9_.-]+@sha256:[a-f0-9]{64}$ ]]
-[[ "$cache_image" =~ ^redis:[a-zA-Z0-9_.-]+@sha256:[a-f0-9]{64}$ ]]
+backend_images=$(python3 -IB deploy/recovery_runtime.py select < "$state/deployment-images")
+read -r database_image cache_image <<< "$backend_images"
 docker image inspect "$app_image" "$database_image" "$cache_image" >/dev/null
 database_bytes=$("${backup[@]}" stats --mode restore-size --json "$database_snapshot" |
     python3 -IB -c 'import json,sys; print(int(json.load(sys.stdin)["total_size"]))')
@@ -101,7 +103,8 @@ RESTORE_APP_IMAGE=$app_image
 RESTORE_DB_IMAGE=$database_image
 RESTORE_CACHE_IMAGE=$cache_image
 ENV
-compose=("$compose_binary" --project-name "$project" --env-file "$state/recovery.env" \
+compose=(env -u RESTORE_APP_IMAGE -u RESTORE_DB_IMAGE -u RESTORE_CACHE_IMAGE -u RESTORE_STATE -u RESTORE_PROJECT \
+         "$compose_binary" --project-name "$project" --env-file "$state/recovery.env" \
          --file compose.recovery.yaml --file compose.recovery.nvme.yaml)
 test -z "$(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}}')"
 test -z "$(docker volume ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}')"

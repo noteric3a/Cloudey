@@ -24,6 +24,8 @@ cloud=(deploy/cloud production)
 app=ee-clouddrive-production-app-1
 edge=ee-clouddrive-production-edge-1
 cron=ee-clouddrive-production-cron-1
+database=ee-clouddrive-production-db-1
+cache=ee-clouddrive-production-cache-1
 source deploy/backup_window.sh
 window_record="$(read_window)"
 read -r window window_reference <<< "$window_record"
@@ -89,6 +91,14 @@ ready
 for container in "$app" "$edge" "$cron"; do
     test "$(docker inspect --format '{{.State.Running}} {{.State.Paused}}' "$container")" = 'true false'
 done
+observe_backends() {
+    docker inspect --type=container "$database" "$cache" | python3 -IB deploy/recovery_runtime.py observe
+}
+backends=$(observe_backends)
+read -r database_id database_image database_image_id _ cache_image cache_image_id <<< "$backends"
+test "$(docker image inspect --format '{{.Id}}' "$database_image")" = "$database_image_id"
+test "$(docker image inspect --format '{{.Id}}' "$cache_image")" = "$cache_image_id"
+test "$(docker inspect --format '{{.Image}}' "$cron")" = "$app_image_id"
 # Retain each custom runtime image on the independent disk once, before the
 # application leaves service. A restore can load the verified image offline.
 image_tag="app-image-${app_image_id#sha256:}"
@@ -102,7 +112,8 @@ fi
 
 # The local custom apps are service bind mounts. Capture the deployment files
 # currently in use, including edits, while keeping private state out of Git.
-printf 'Base commit %s\nApplication image %s\n' "$(git rev-parse HEAD)" "$app_image_id" > "$state/deployment-info"
+printf 'Base commit %s\nApplication image %s\nDatabase image %s\nCache image %s\n' \
+    "$(git rev-parse HEAD)" "$app_image_id" "$database_image" "$cache_image" > "$state/deployment-info"
 git ls-files --cached --others --exclude-standard -z -- apps deploy 'compose*.yaml' README.md DEVELOPMENT.md docs tests |
     tar --create --file=- --null --files-from=- --directory="$state" deployment-info |
     "${restic[@]}" backup --stdin --stdin-filename=deployment.tar --tag "$reference" --tag deployment
@@ -123,7 +134,11 @@ stop_idle_scheduler
 test "$(docker inspect --format '{{.State.ExitCode}}' "$app")" = 0
 
 # The database and files are captured with every Nextcloud writer stopped.
-"${cloud[@]}" exec -T db sh -ec '
+if [[ $(observe_backends) != "$backends" || $(docker inspect --format '{{.Image}}' "$app") != "$app_image_id" ]]; then
+    printf '%s\n' 'CloudDrive runtime changed during backup. Retry with the release idle.' >&2
+    exit 1
+fi
+docker exec "$database_id" sh -ec '
     MYSQL_PWD="$(cat /run/secrets/database_password)"
     export MYSQL_PWD
     exec mariadb-dump --user=clouddrive --single-transaction --quick --skip-lock-tables clouddrive
