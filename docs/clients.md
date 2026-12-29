@@ -66,3 +66,17 @@ python3 tests/desktop_sync_stage.py \
 ```
 
 For an unpacked Ubuntu 24.04 client, point `LD_LIBRARY_PATH` and `QT_PLUGIN_PATH` at the private extracted library and Qt plugin directories. The NAS staging run used [the signed Nextcloud developers PPA](https://launchpad.net/~nextcloud-devs/+archive/ubuntu/client) and matching Ubuntu dependencies extracted with `dpkg-deb -x`.
+
+### Linux HTTPS and reconnect acceptance
+
+A separate Nextcloud 35.0.7 command-line run used a synthetic account on Nextcloud 35.0.4 staging. A temporary relay on loopback presented a one-day certificate for `localhost`. Only the sync client saw the QA root certificate, mapped read-only into its CA directory through a private Linux mount namespace. The host trust store stayed unchanged. [Qt TLS verification](https://doc.qt.io/qt-6/qsslsocket.html)
+
+| Check | Observed result |
+| --- | --- |
+| Connect without the QA root | The client rejected the issuer before the relay received any HTTP requests. |
+| Trust the root and connect by IP | The client rejected the name mismatch before any HTTP requests. |
+| Trust the root and connect as `localhost` | An upload and a download both matched their original SHA-256 checksums. |
+| Stop the relay and run sync | The client reported connection refused. Local files stayed intact, and the new local file remained absent on staging. |
+| Start the relay again and run sync with the same profile | The file created on the desktop during the outage reached staging, and the new staging file reached the desktop. Both matched their original SHA-256 checksums. |
+
+`nextcloudcmd` runs once per invocation. This check verified recovery on the next run. The desktop GUI’s automatic retry, macOS Finder, Windows virtual files and iOS still require their own acceptance checks. The temporary relay is stopped and the staging fixtures were retained. [Nextcloud command-line client](https://docs.nextcloud.com/server/stable/user_manual/en/desktop/commandline.html)
