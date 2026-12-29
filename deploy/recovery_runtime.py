@@ -16,17 +16,17 @@ def pinned_image(reference, repository):
     return bool(re.fullmatch(rf'{repository}:[A-Za-z0-9_.-]+@sha256:{IMAGE_DIGEST}', reference))
 
 
-def observed_backends(containers):
+def observed_backends(containers, *, project='ee-clouddrive-production'):
     if not isinstance(containers, list) or len(containers) != len(BACKENDS):
         raise ValueError('Expected one running database and one running cache container.')
     observed = []
     for container, (role, repository, _, _) in zip(containers, BACKENDS, strict=True):
         config, state = container['Config'], container['State']
         labels = config['Labels']
-        if (labels.get('com.docker.compose.project') != 'ee-clouddrive-production'
+        if (labels.get('com.docker.compose.project') != project
                 or labels.get('com.docker.compose.service') != role
                 or state.get('Running') is not True or state.get('Paused') is not False):
-            raise ValueError(f'The {role} container must be running in the production project.')
+            raise ValueError(f'The {role} container must be running in the expected project.')
         container_id, reference, image_id = container['Id'], config['Image'], container['Image']
         if (not re.fullmatch(IMAGE_DIGEST, container_id) or not pinned_image(reference, repository)
                 or not re.fullmatch('sha256:' + IMAGE_DIGEST, image_id)):
