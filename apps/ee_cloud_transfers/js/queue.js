@@ -12,6 +12,7 @@ const UPDATE_INTERVAL_MS = 150;
 const UTF8 = new TextEncoder();
 const MAX_NAME_BYTES = 250;
 const RETRYABLE_CHUNK_STATUS = [408, 423, 429, 500, 502, 503, 504];
+const RECONNECT_DELAYS_MS = [2000, 5000, 15_000, 30_000];
 const IDENTIFIER = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PHASES = ['new', 'receiving', 'committing', 'review', 'done', 'verified', 'cancelling', 'cancelled'];
 const PENDING_CANCELLATION = 'Finish cancellation to confirm that the staged upload was removed.';
@@ -277,6 +278,7 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
     const initialWrites = new Map();
     const active = new Map();
     const preparingFolders = new Map();
+    const reconnectTimers = new Map();
     let journalPromise;
     let enabled = false;
 
@@ -335,7 +337,7 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
                 credentials: 'same-origin', cache: 'no-store'});
         } catch (error) {
             if (signal?.aborted) throw error;
-            throw new Error('The server connection ended. Reconnect and check this transfer.');
+            throw new DOMException('The server connection ended. Reconnect and check this transfer.', 'NetworkError');
         }
     }
 
@@ -446,7 +448,7 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
                     return requireStatus(response, [201, 204]);
                 }
             } catch (error) {
-                if (attempt === 3 || error.name !== 'NetworkError') throw error;
+                if (attempt === 3 || error.name !== 'NetworkError' || navigator.onLine === false) throw error;
             }
             report(0, true);
             const delay = [500, 1500, 3500][attempt];
@@ -500,6 +502,7 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
                     throw new Error('The server reported a different chunk checksum. Retry to send the chunk again.');
                 }
                 await db.writeDigest(row.id, number, digest, true);
+                row.reconnectAttempts = 0;
                 sent += chunk.size;
             }
             job.confirmed += chunk.size;
@@ -658,6 +661,36 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
         return true;
     }
 
+    function clearReconnectTimer(id) {
+        clearTimeout(reconnectTimers.get(id));
+        reconnectTimers.delete(id);
+    }
+
+    function requeueAfterReconnect(row) {
+        clearReconnectTimer(row.id);
+        if (row.state !== 'waiting-network') return;
+        update(row, 'queued');
+        start();
+    }
+
+    function deferReconnect(row) {
+        const attempts = row.reconnectAttempts ?? 0;
+        const delay = RECONNECT_DELAYS_MS[attempts];
+        if (delay === undefined) return false;
+        row.reconnectAttempts = attempts + 1;
+        update(row, 'waiting-network');
+        // The browser's network status is only a hint. A private server can
+        // become reachable again without an online event.
+        reconnectTimers.set(row.id, setTimeout(() => requeueAfterReconnect(row), delay));
+        return true;
+    }
+
+    window.addEventListener('online', () => {
+        for (const row of rows.values()) {
+            if (row.state === 'waiting-network') requeueAfterReconnect(row);
+        }
+    });
+
     async function process(job) {
         const {row, controller} = job;
         try {
@@ -696,6 +729,7 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
                         return update(row, 'needs-review', 'The final result is uncertain. Check the destination.');
                     }
                     if (job.intent === 'pause') return update(row, 'paused');
+                    if (row.state === 'uploading' && error.name === 'NetworkError' && deferReconnect(row)) return;
                     if (error instanceof Error && error.message.startsWith('The selected file differs')) {
                         selected.delete(row.id);
                         return update(row, 'awaiting-file', error.message);
@@ -893,19 +927,24 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
 
     function pause(id) {
         const row = rows.get(id);
-        if (!row || !['queued', 'uploading', 'verifying'].includes(row.state)) return false;
+        if (!row || !['queued', 'uploading', 'verifying', 'waiting-network'].includes(row.state)) return false;
         const job = active.get(id);
         if (job) {
             if (job.intent) return false;
             job.intent = 'pause';
             job.controller.abort();
-        } else update(row, 'paused');
+        } else {
+            clearReconnectTimer(id);
+            update(row, 'paused');
+        }
         return true;
     }
 
     function retry(id) {
         const row = rows.get(id);
-        if (!row || active.has(id) || !['paused', 'error', 'needs-review'].includes(row.state)) return false;
+        if (!row || active.has(id) || !['paused', 'error', 'needs-review', 'waiting-network'].includes(row.state)) return false;
+        clearReconnectTimer(id);
+        row.reconnectAttempts = 0;
         if (!selected.has(id) && !['review', 'committing'].includes(row.phase)) {
             update(row, 'awaiting-file');
             return false;
@@ -918,6 +957,7 @@ export function createUploadQueue({userId, baseUrl = '', compareUrl, verifyUploa
     async function cancel(id) {
         const row = rows.get(id);
         if (!row || ['assembling', 'verifying', 'done', 'verified', 'needs-review', 'cancelling', 'cancelled'].includes(row.state)) return false;
+        clearReconnectTimer(id);
         update(row, 'cancelling');
         const job = active.get(id);
         if (job) {

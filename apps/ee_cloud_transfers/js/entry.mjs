@@ -4,6 +4,7 @@ const unlimitedQuota = -3 // OCP\Files\FileInfo::SPACE_UNLIMITED in the OCS resp
 const states = {
 	queued: 'Queued',
 	uploading: 'Uploading',
+	'waiting-network': 'Waiting to reconnect',
 	paused: 'Paused',
 	'awaiting-file': 'Needs original file',
 	assembling: 'Finishing upload',
@@ -194,11 +195,12 @@ function updateRow(view, row, check) {
 	parts['duplicate-link'].hidden = !check?.url
 	if (check?.url) parts['duplicate-link'].href = check.url
 	else parts['duplicate-link'].removeAttribute('href')
-	buttons.pause.hidden = !['queued', 'uploading', 'verifying'].includes(state)
+	buttons.pause.hidden = !['queued', 'uploading', 'verifying', 'waiting-network'].includes(state)
 	buttons.pause.textContent = state === 'verifying' ? 'Stop verification' : 'Pause'
-	buttons.retry.hidden = !(state === 'needs-review' || (canRetry && row.hasFile))
-	buttons.retry.textContent = state === 'needs-review' ? 'Verify upload' : state === 'paused' ? 'Resume' : 'Retry'
-	buttons.cancel.hidden = !['queued', 'uploading', 'paused', 'awaiting-file', 'error', 'cancel-pending'].includes(state)
+	buttons.retry.hidden = !(['needs-review', 'waiting-network'].includes(state) || (canRetry && row.hasFile))
+	buttons.retry.textContent = state === 'needs-review' ? 'Verify upload' : state === 'paused' ? 'Resume'
+		: state === 'waiting-network' ? 'Retry now' : 'Retry'
+	buttons.cancel.hidden = !['queued', 'uploading', 'paused', 'waiting-network', 'awaiting-file', 'error', 'cancel-pending'].includes(state)
 	buttons.cancel.textContent = state === 'cancel-pending' ? 'Finish cancellation' : 'Cancel'
 	parts.actions.hidden = Object.values(buttons).every(button => button.hidden)
 	for (const button of Object.values(buttons)) {
@@ -212,12 +214,14 @@ function updateRow(view, row, check) {
 
 function queueText(rows) {
 	let pending = 0
+	let reconnecting = 0
 	let active = 0
 	let complete = 0
 	let attention = 0
 	let cancelled = 0
 	for (const row of rows) {
 		if (['queued', 'paused', 'awaiting-file'].includes(row.state)) pending++
+		else if (row.state === 'waiting-network') reconnecting++
 		else if (['uploading', 'assembling', 'verifying', 'cancelling'].includes(row.state)) active++
 		else if (['done', 'verified'].includes(row.state)) complete++
 		else if (row.state === 'cancelled') cancelled++
@@ -225,6 +229,7 @@ function queueText(rows) {
 	}
 	const counts = [
 		[pending, 'waiting'],
+		[reconnecting, 'waiting to reconnect'],
 		[active, 'in progress'],
 		[complete, 'complete'],
 		[attention, attention === 1 ? 'needs attention' : 'need attention'],
