@@ -8,7 +8,7 @@ The focus trace shows `FileEntryName` focusing its editor, followed by an `NcAct
 
 [The source patch](../tests/fixtures/ncactions-rerender-focus.patch) keeps popover resizing and recovers menu focus only if the currently focused element is in the menu, on its trigger or the document body. An action can then hand focus to its editor. Initial menu focus, arrow navigation and Escape dismissal continue to use the existing code.
 
-Build in a scratch directory with Node 24, the official [v8.42.0 source archive](https://github.com/nextcloud-libraries/nextcloud-vue/tree/a2646724a1e4ca1dce9146540741d3e7f373437b) extracted, and `stock-core-common.js` copied from a clean 35.0.4 review container. For example, after inspecting the isolated profile's loopback address and volumes, use `docker cp ee-clouddrive-folder-picker-jeavnfn0-app-1:/var/www/html/dist/core-common.js stock-core-common.js`. Set `QA_REPO` to the absolute CloudDrive checkout and stay in the scratch directory for these commands.
+Build in a scratch directory with Node 24, the official [v8.42.0 source archive](https://github.com/nextcloud-libraries/nextcloud-vue/tree/a2646724a1e4ca1dce9146540741d3e7f373437b) extracted, and `stock-core-common.js` copied from a clean 35.0.4 review container. For example, after inspecting the isolated profile's loopback address and volumes, use `docker cp ee-clouddrive-folder-picker-jeavnfn0-app-1:/var/www/html/dist/core-common.js stock-core-common.js`. Set `QA_REPO` to the absolute path of the Cloudey checkout and stay in the scratch directory for these commands.
 
 ```bash
 git -C nextcloud-vue-8.42.0 apply --check "$QA_REPO/tests/fixtures/ncactions-rerender-focus.patch"
@@ -23,7 +23,7 @@ The test assembler pins the stock bundle's SHA-256 and the original callback, th
 
 ## Browser and release verification
 
-Run from CloudDrive with the same Playwright environment as the media tests and a private JSON credential file for a dedicated `qa-rename-focus-` account on the isolated profile. Set `QA_CREDENTIALS` and `QA_CANDIDATE_JS` to absolute paths. The review flag validates the Docker project, loopback binding and test-files volume before writing four small fixtures. It retains each fixture and the local screenshots and results.
+Run from the Cloudey checkout with the same Playwright environment as the media tests and a private JSON credential file for a dedicated `qa-rename-focus-` account on the isolated profile. Set `QA_CREDENTIALS` and `QA_CANDIDATE_JS` to absolute paths. The review flag validates the Docker project, loopback binding and test-files volume before writing four small fixtures. It retains each fixture and the local screenshots and results.
 
 ```bash
 python3 -B tests/rename_focus_stage.py "$QA_CREDENTIALS" --folder-picker-review

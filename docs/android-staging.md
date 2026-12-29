@@ -1,6 +1,6 @@
 # Android staging acceptance
 
-The native Android test uses the official Nextcloud 35.1.1 app, build 350010190, on an isolated Android 16 (API 36) emulator. The test guest uses KVM, a read-only Android SDK, and its own private build and test storage under the CloudDrive NVMe directory. Its container has no network interface beyond loopback and publishes no ports. A private Unix socket connects emulator loopback port 18880 to the existing NAS staging listener. Android Debug Bridge reverse forwarding exposes the same port inside the test phone. [Official Android release](https://github.com/nextcloud/android/releases/tag/35.1.1) · [Android local-server forwarding](https://developer.android.com/develop/ui/views/layout/webapps/access-local-server)
+The native Android test uses the official Nextcloud 35.1.1 app, build 350010190, on an isolated Android 16 (API 36) emulator. The test guest uses KVM, a read-only Android SDK, and its own private build and test storage under the `CloudDrive` directory on the NVMe volume. Its container has no network interface beyond loopback and publishes no ports. A private Unix socket connects emulator loopback port 18880 to the existing NAS staging listener. Android Debug Bridge reverse forwarding exposes the same port inside the test phone. [Official Android release](https://github.com/nextcloud/android/releases/tag/35.1.1) · [Android local-server forwarding](https://developer.android.com/develop/ui/views/layout/webapps/access-local-server)
 
 ## Verified on the NAS
 
@@ -73,4 +73,4 @@ The setup helper, Android guest and local relay are stopped. The test account, g
 | Second PNG shared from Android Files | `566f8db96ae07679d2fea2c671bb94eac6a39c72a2572b8840406ec51786aa70` |
 | Text downloaded by the view-only folder recipient | `05208f22053aafbde6e6dee115584542e6dae08f39ae83c3f189f092250c9959` |
 
-For device acceptance, verify the NAS certificate on the Android phone, connect through Tailscale away from home and repeat the sign-in, biometric and media workflows. Physical camera behavior and background scheduling vary by device and Android power settings. [CloudDrive client setup](clients.md)
+For device acceptance, verify the NAS certificate on the Android phone, connect through Tailscale away from home and repeat the sign-in, biometric and media workflows. Physical camera behavior and background scheduling vary by device and Android power settings. [Cloudey client setup](clients.md)

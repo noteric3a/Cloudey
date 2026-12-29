@@ -42,5 +42,5 @@ if __name__ == '__main__':
         reference, image, verification = sys.argv[1:]
         manifest = recovery_manifest(json.load(sys.stdin), reference, image, verification)
     except (ValueError, KeyError, TypeError):
-        raise SystemExit('CloudDrive could not confirm the exact members of the recovery set.')
+        raise SystemExit('Cloudey could not confirm the exact members of the recovery set.')
     print(json.dumps(manifest, sort_keys=True))

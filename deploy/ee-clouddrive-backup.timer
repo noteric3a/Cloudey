@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly private CloudDrive backup
+Description=Nightly private Cloudey backup
 
 [Timer]
 OnCalendar=*-*-* 04:15:00 America/New_York

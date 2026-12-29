@@ -71,6 +71,12 @@ services:
       - ./deploy/transfer.ini:/usr/local/etc/php/conf.d/zzz-ee-transfer.ini:ro
       - ./deploy/prefork.conf:/etc/apache2/mods-enabled/mpm_prefork.conf:ro
       - ./deploy/apache-access.conf:/etc/apache2/conf-enabled/000-cloud-access.conf:ro
+      - type: bind
+        source: ./deploy/post-install-branding.sh
+        target: /docker-entrypoint-hooks.d/post-installation/10-cloudey-branding.sh
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       backend: {}
       frontend:

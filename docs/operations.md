@@ -1,10 +1,10 @@
-# Operate and recover CloudDrive
+# Operate and recover Cloudey
 
-Run operator commands from the CloudDrive checkout on the NAS. Use the [deployment overview](../README.md) for startup and the [client guide](clients.md) for device setup.
+Run operator commands from the Cloudey checkout on the NAS. Use the [deployment overview](../README.md) for startup and the [client guide](clients.md) for device setup.
 
 ## Private access and storage
 
-CloudDrive uses [HTTPS on port 9445](https://cloud.example.invalid:9445/) over Tailscale. Use that exact hostname and port. The certificate covers the hostname and the proxy checks the HTTP host. The existing Samba shares, upload inbox, VM Bot and SSH have their own routes.
+Cloudey uses [HTTPS on port 9445](https://cloud.example.invalid:9445/) over Tailscale. Use that exact hostname and port. The certificate covers the hostname and the proxy checks the HTTP host. The existing Samba shares, upload inbox, VM Bot and SSH have their own routes.
 
 The existing Tailscale sidecar forwards this port to Nginx on the operator-configured sidecar Docker network with PROXY protocol. Nginx accepts that header from the sidecar and forwards requests to Nextcloud on a separate network. MariaDB and Redis also use an internal backend network. None of the production services publish a host port. Keep this route private to the tailnet and leave Funnel disabled. [Tailscale Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve)
 
@@ -43,7 +43,7 @@ The services use Docker's `unless-stopped` restart policy. Use `deploy/cloud pro
 
 NAS status shows the latest backup attempt, the last successful recovery point and up to eight recent completed or deferred attempts. The timeline displays outcomes and UTC timestamps. It starts with the existing latest outcome and pinned verification, then grows as backups run. NAS status sends an in-app notification to `clouddrive-admin` when a drive check needs attention, a volume reaches 90% usage, or the backup fails or becomes overdue. Ubuntu's free-space sample remains available when the drive checks fail. An additional advisory notification marks Ubuntu critical below 8 GiB free because Linux, Docker and staging share that filesystem. A condition alerts again after it clears and recurs.
 
-After an interrupted or capacity-constrained direct WebDAV overwrite, verify the destination against the original before syncing the change to other devices. The signed 35.0.4 capacity test returned HTTP 204 on a streamed replacement even though the active bytes changed. **Versions** and the verified backup provide recovery points. The isolated test recovered the exact prior version into a separate file. Live CloudDrive uses the signed DAV implementation, and the local overwrite candidate runs only in isolated review. [Signed release gate](feature-validation.md#signed-release-gate) · [Local overwrite candidate](feature-validation.md#local-overwrite-candidate) · [Nextcloud issue](https://github.com/nextcloud/server/issues/62853)
+After an interrupted or capacity-constrained direct WebDAV overwrite, verify the destination against the original before syncing the change to other devices. The signed 35.0.4 capacity test returned HTTP 204 on a streamed replacement even though the active bytes changed. **Versions** and the verified backup provide recovery points. The isolated test recovered the exact prior version into a separate file. Live Cloudey uses the signed DAV implementation, and the local overwrite candidate runs only in isolated review. [Signed release gate](feature-validation.md#signed-release-gate) · [Local overwrite candidate](feature-validation.md#local-overwrite-candidate) · [Nextcloud issue](https://github.com/nextcloud/server/issues/62853)
 
 ### Direct WebDAV request buffer
 
@@ -90,7 +90,7 @@ docker exec ee-clouddrive-backup /usr/bin/restic snapshots --tag verified
 docker exec ee-clouddrive-backup /usr/bin/restic dump RECEIPT_SNAPSHOT_ID /verified-recovery-set.json
 ```
 
-To check every stored pack while CloudDrive stays online, take the same lock as the backup job. If the lock is busy, wait for the active backup window to end before retrying. The stored receipt continues to record the check performed during its original run.
+To check every stored pack while Cloudey stays online, take the same lock as the backup job. If the lock is busy, wait for the active backup window to end before retrying. The stored receipt continues to record the check performed during its original run.
 
 ```sh
 flock -n "$HOME/.local/share/ee-clouddrive/production/backup.lock" \
@@ -111,7 +111,7 @@ Use an approved removable drive with an existing writable filesystem that suppor
 deploy/copy_production_recovery "$MOUNTPOINT" "$FILESYSTEM_UUID" "$PORTABLE_PASSWORD_FILE" "$RECOVERY_REFERENCE" --initialize
 ```
 
-The copy checks the drive identity before writing, then uses a networkless Restic runner with a read-only mount of the primary repository. It locks out overlapping primary backup jobs and overlapping writes to the portable repository. CloudDrive continues serving files. After an interruption or for the next recovery set, use the same command without `--initialize` once the repository exists. Wait for a successful exit and an `all-data` report before unmounting the disk and moving it off-site. The report follows a full read of the destination. Restic retains earlier recovery sets and the original encrypted receipt. [Restic copying and integrity checks](https://restic.readthedocs.io/en/v0.20.0/045_working_with_repos.html)
+The copy checks the drive identity before writing, then uses a networkless Restic runner with a read-only mount of the primary repository. It locks out overlapping primary backup jobs and overlapping writes to the portable repository. Cloudey continues serving files. After an interruption or for the next recovery set, use the same command without `--initialize` once the repository exists. Wait for a successful exit and an `all-data` report before unmounting the disk and moving it off-site. The report follows a full read of the destination. Restic retains earlier recovery sets and the original encrypted receipt. [Restic copying and integrity checks](https://restic.readthedocs.io/en/v0.20.0/045_working_with_repos.html)
 
 Use clean recovery media with Restic 0.20.0 and Python 3. Keep this script and `recovery_manifest.py` with the trusted recovery tools. Open the portable repository from an account with access to its private files. The NAS runner writes repository contents as root, so on a fresh machine the rescue administrator may need to run the verification from an administrator shell.
 
@@ -162,7 +162,7 @@ The [parallel upload check](../tests/transfer_parallel_stage.py) uses a dedicate
 
 When adding a PHP route, use an idle window to reload the Apache workers after publication. Nextcloud can retain compiled routes in the web workers' APCu cache for an hour. Use `python3 -IB deploy/publish_status.py --require-idle-uploads` and verify the backup job is inactive. Then run `docker exec --user 0 ee-clouddrive-production-app-1 apache2ctl -k graceful` and verify the new route on the private HTTPS endpoint. [Nextcloud route cache](https://github.com/nextcloud/server/blob/v35.0.4/lib/private/Route/CachingRouter.php)
 
-For folder-picker changes, verify destination permissions and the chosen upload path in the [isolated browser regression](../tests/folder_picker_stage.py). It expects a loopback-only CloudDrive fixture on port 18885 with the Transfers app enabled and the first-run wizard disabled, matching the live interface. The [live smoke test](../tests/folder_picker_live.py) uses a dedicated `qa-picker-live-` account, private QA evidence and the [loopback Tailscale bridge](../tests/tailnet_bridge.py). The smoke test retains its small synthetic file and checks the NAS certificate before opening the browser.
+For folder-picker changes, verify destination permissions and the chosen upload path in the [isolated browser regression](../tests/folder_picker_stage.py). It expects a loopback-only Cloudey fixture on port 18885 with the Transfers app enabled and the first-run wizard disabled, matching the live interface. The [live smoke test](../tests/folder_picker_live.py) uses a dedicated `qa-picker-live-` account, private QA evidence and the [loopback Tailscale bridge](../tests/tailnet_bridge.py). The smoke test retains its small synthetic file and checks the NAS certificate before opening the browser.
 
 The [cancellation regression](../tests/queue_cancel_recovery_stage.py) runs only on the isolated port 18885 fixture with a `qa-cancel-` account. In that fixture's Apache virtual host, deny every DELETE before it reaches Nextcloud. The test verifies the guard against an absent path before queueing a file. It simulates cleanup responses in the browser and checks through DAV that the actual staged chunk survives.
 

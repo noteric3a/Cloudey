@@ -1,5 +1,5 @@
 [Unit]
-Description=Collect private CloudDrive NAS status
+Description=Collect private Cloudey NAS status
 
 [Service]
 Type=oneshot

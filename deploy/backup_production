@@ -79,11 +79,11 @@ if not 0 <= age <= 150:
     raise SystemExit('The upload status sample is stale.')
 checks=report.get('transfers', {})
 if checks.get('status')!='observed' or checks.get('pending_collections')!=0:
-    raise SystemExit('CloudDrive uploads are open or unavailable.')
+    raise SystemExit('Cloudey uploads are open or unavailable.')
 PY
 then
     outcome=deferred
-    printf '%s\n' 'CloudDrive backup deferred until a current sample shows no open uploads.'
+    printf '%s\n' 'Cloudey backup deferred until a current sample shows no open uploads.'
     exit 0
 fi
 
@@ -126,7 +126,7 @@ web_stopped=yes
 test "$(docker inspect --format '{{.State.ExitCode}}' "$edge")" = 0
 if ! python3 -IB deploy/publish_status.py --require-idle-uploads; then
     outcome=deferred
-    printf '%s\n' 'CloudDrive backup deferred after the live upload check.'
+    printf '%s\n' 'Cloudey backup deferred after the live upload check.'
     exit 0
 fi
 stop_idle_scheduler
@@ -135,7 +135,7 @@ test "$(docker inspect --format '{{.State.ExitCode}}' "$app")" = 0
 
 # The database and files are captured with every Nextcloud writer stopped.
 if [[ $(observe_backends) != "$backends" || $(docker inspect --format '{{.Image}}' "$app") != "$app_image_id" ]]; then
-    printf '%s\n' 'CloudDrive runtime changed during backup. Retry with the release idle.' >&2
+    printf '%s\n' 'Cloudey runtime changed during backup. Retry with the release idle.' >&2
     exit 1
 fi
 docker exec "$database_id" sh -ec '
@@ -168,4 +168,4 @@ print(row["id"])
 test "$("${restic[@]}" dump "$receipt" /verified-recovery-set.json)" = "$manifest"
 write_record last-verified-backup.json verified "$reference"
 outcome=verified
-printf 'Verified CloudDrive recovery set %s\n' "$reference"
+printf 'Verified Cloudey recovery set %s\n' "$reference"

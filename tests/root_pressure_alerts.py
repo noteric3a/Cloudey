@@ -106,7 +106,9 @@ class RootPressureTest(unittest.TestCase):
         with patch.object(publisher, 'STATE', state), patch.object(publisher.subprocess, 'run') as notify:
             publisher.publish_alerts(report(93.0, True))
             notify.assert_called_once()
+            self.assertIn('Cloudey NAS needs attention', notify.call_args.args[0])
             self.assertIn('less than 8 GiB free', notify.call_args.args[0][-1])
+            self.assertIn('Cloudey staging', notify.call_args.args[0][-1])
             publisher.publish_alerts(report(94.0, True))
             publisher.publish_alerts(report(None, None))
             notify.assert_called_once()

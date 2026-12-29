@@ -1,17 +1,17 @@
-# Cloud Drive on your devices
+# Cloudey on your devices
 
-Connect Tailscale on the device you want to use. Open [Cloud Drive](https://cloud.example.invalid:9445/) in a browser before adding it to an app. Use the full address, including port 9445, and sign in with your Cloud Drive account. Complete two-factor authentication if prompted. The apps can connect from home, another Wi-Fi network or cellular data over Tailscale.
+Connect Tailscale on the device you want to use. Open [Cloudey](https://cloud.example.invalid:9445/) in a browser before adding it to an app. Use the full address, including port 9445, and sign in with your Cloudey account. Complete two-factor authentication if prompted. The apps can connect from home, another Wi-Fi network or cellular data over Tailscale.
 
 ## Trust the server certificate
 
-CloudDrive uses the [NAS’s private CA certificate](../../CloudDrive-CA.crt). Connect Tailscale, then copy the certificate from the NAS in a trusted SSH session.
+Cloudey uses the [NAS’s private CA certificate](../../CloudDrive-CA.crt). Connect Tailscale, then copy the certificate from the NAS in a trusted SSH session.
 
 ```sh
 scp cloud-owner@nas.example.invalid:downloads/CloudDrive-CA.crt .
 openssl x509 -in CloudDrive-CA.crt -noout -sha256 -fingerprint
 ```
 
-The December 28 certificate has SHA-256 fingerprint `4F:FD:2C:DD:0B:6C:DB:C8:EF:B0:74:2E:B4:19:BC:CE:45:2E:C6:79:6E:34:34:F6:65:F1:8B:E4:1B:BC:10:3A`. Import the certificate after verifying the fingerprint. Use the full CloudDrive address after installation. If a certificate warning persists, ask the NAS owner to verify the certificate and date.
+The December 28 certificate has SHA-256 fingerprint `4F:FD:2C:DD:0B:6C:DB:C8:EF:B0:74:2E:B4:19:BC:CE:45:2E:C6:79:6E:34:34:F6:65:F1:8B:E4:1B:BC:10:3A`. Import the certificate after verifying the fingerprint. Use the full Cloudey address after installation. If a certificate warning persists, ask the NAS owner to verify the certificate and date.
 
 - **iPhone and iPad** · Install the verified certificate profile. Open **Settings → General → About → Certificate Trust Settings** and enable full trust for the verified CA. [Apple’s certificate instructions](https://support.apple.com/en-us/102390)
 - **Mac and Windows** · Import the verified CA into the computer’s trusted certificate store. On a managed computer, have its administrator install it.

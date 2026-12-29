@@ -1,4 +1,4 @@
-"""Exercise the authenticated CloudDrive Files UI through the private test bridge."""
+"""Exercise the authenticated Cloudey Files UI through the private test bridge."""
 import json
 from pathlib import Path
 import socket
@@ -38,7 +38,7 @@ def run(credentials):
         page.route("**/*", lambda route: route.continue_()
                    if route.request.url.startswith(URL + "/") else route.abort())
         page.goto(URL + "/login", wait_until="domcontentloaded")
-        assert "CloudDrive" in page.title()
+        assert "Cloudey" in page.title()
         page.locator("input[name=user]:visible").fill(secret["username"])
         page.locator("input[type=password]:visible").fill(secret["password"])
         with page.expect_response(lambda reply: reply.request.method == "POST" and
@@ -52,7 +52,7 @@ def run(credentials):
         )
         page.wait_for_url(lambda address: urlsplit(address).path.startswith("/apps/"), timeout=25000)
         page.goto(URL + "/apps/files/", wait_until="networkidle")
-        assert "CloudDrive" in page.title()
+        assert "Cloudey" in page.title()
         assert "Files" in page.title()
         for width, height, theme in ((1320, 900, "light"), (390, 844, "light"),
                                      (390, 844, "dark"), (768, 1024, "dark")):

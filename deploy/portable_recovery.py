@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy and verify one encrypted CloudDrive recovery set on local media."""
+"""Copy and verify one encrypted Cloudey recovery set on local media."""
 
 import argparse
 from dataclasses import dataclass
@@ -177,4 +177,4 @@ if __name__ == '__main__':
     except RecoveryError as error:
         raise SystemExit(str(error))
     except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError):
-        raise SystemExit('CloudDrive could not read the encrypted recovery repository metadata.')
+        raise SystemExit('Cloudey could not read the encrypted recovery repository metadata.')

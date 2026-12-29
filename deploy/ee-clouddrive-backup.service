@@ -1,5 +1,5 @@
 [Unit]
-Description=Consistent encrypted CloudDrive backup
+Description=Consistent encrypted Cloudey backup
 After=ee-clouddrive-status.service
 
 [Service]

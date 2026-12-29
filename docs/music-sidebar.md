@@ -6,7 +6,7 @@ Music's maintainers fixed both calls in commit `294b1cc2c26e8342ff1bd5de6e3a9c65
 
 ## Staging comparison
 
-Use a dedicated stage QA account and the existing CloudDrive Playwright environment. The test uploads two generated silent WAVs and a local M3U8 playlist. It checks inline playback, opening the playlist sidebar from the player, playback of the second selected track, JavaScript errors, and preservation of all three originals.
+Use a dedicated stage QA account and the existing Cloudey Playwright environment. The test uploads two generated silent WAVs and a local M3U8 playlist. It checks inline playback, opening the playlist sidebar from the player, playback of the second selected track, JavaScript errors, and preservation of all three originals.
 
 To compare with the prerelease fix, build in a fresh directory using the v3.3.1 source at `ca7f8426bd4ee879aa051e8110d477e3fc9ae614`, its npm lockfile, and Node 24. Apply only the embedded player changes from the official commit. [Music v3.3.1 release](https://github.com/nc-music/music/releases/tag/v3.3.1) · [Fix patch](https://github.com/nc-music/music/commit/294b1cc2c26e8342ff1bd5de6e3a9c6592487069.patch)
 

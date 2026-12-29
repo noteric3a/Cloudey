@@ -43,7 +43,7 @@ def init(profile):
     state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     parent = state.parent.lstat()
     if state.parent.is_symlink() or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
-        raise SystemExit("The CloudDrive state parent must be private.")
+        raise SystemExit("The Cloudey state parent must be private.")
     state.mkdir(mode=0o700)
     dashboard = state / "dashboard"
     dashboard.mkdir(mode=0o755)

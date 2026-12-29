@@ -38,7 +38,7 @@ def run(credential_paths):
                         });
                         if (!response.ok) return false;
                         const { ocs } = await response.json();
-                        return ocs.data.some(item => item.subject === 'CloudDrive NAS needs attention');
+                        return ocs.data.some(item => item.subject === 'Cloudey NAS needs attention');
                     }''')
                     assert alert, 'Private NAS administrator alert was missing'
                     print('Verified the NAS alert in the administrator account')

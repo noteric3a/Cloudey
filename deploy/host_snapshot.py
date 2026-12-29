@@ -309,7 +309,7 @@ def main():
         try:
             atomic_write(data)
         except OSError:
-            print("Could not publish the host snapshot to private CloudDrive state.", file=sys.stderr)
+            print("Could not publish the host snapshot to private Cloudey state.", file=sys.stderr)
             return 2
     return status
 
