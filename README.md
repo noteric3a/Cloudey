@@ -8,6 +8,8 @@ Cloudey is a private Nextcloud deployment with an isolated filesystem on the NAS
 - [Operations and recovery](docs/operations.md)
 - [Acceptance matrix](docs/feature-validation.md)
 
+On an iPhone or iPad, use Safari to add Cloudey to your Home Screen. [Install Cloudey](https://cloud.example.invalid:9445/apps/ee_cloud_transfers/install)
+
 Create a separate Nextcloud account for everyday use and set its quota for the available storage. The generated owner password can be read in a private NAS terminal when provisioning that account.
 
 ```sh

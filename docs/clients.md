@@ -17,6 +17,12 @@ The December 28 certificate has SHA-256 fingerprint `4F:FD:2C:DD:0B:6C:DB:C8:EF:
 - **Mac and Windows** · Import the verified CA into the computer’s trusted certificate store. On a managed computer, have its administrator install it.
 - **Android** · Install the verified CA through the device’s security and credentials settings. Certificate handling varies by app and Android version. Check the browser and the Nextcloud app before enabling uploads.
 
+## Add Cloudey to your Home Screen
+
+On an iPhone or iPad, connect Tailscale and open your deployment’s install page in Safari. Use **Share → Add to Home Screen**, enable **Open as Web App** if offered, and tap **Add**. Open Cloudey from the new icon and sign in with your existing account. [Cloudey install page](https://cloud.example.invalid:9445/apps/ee_cloud_transfers/install) · [Apple’s Safari guide](https://support.apple.com/guide/iphone/bookmark-a-website-iph42ab2f3a7/ios)
+
+Linux WebKit verified the signed-out install page at 390 and 320 CSS pixels, the standalone manifest and touch icon, and the launch path to normal sign-in. Home Screen installation and launch still need a physical iPhone or iPad check. The native app below provides automatic camera uploads and offline files. [Browser regression](../tests/web_app_entry_browser.py)
+
 ## iPhone and iPad
 
 1. Install the official app, add your server and approve the sign-in. [Nextcloud for iPhone and iPad](https://apps.apple.com/us/app/nextcloud/id1125420102)
