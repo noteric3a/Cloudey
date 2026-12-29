@@ -43,9 +43,21 @@ The services use Docker's `unless-stopped` restart policy. Use `deploy/cloud pro
 
 NAS status shows the latest backup attempt, the last successful recovery point and up to eight recent completed or deferred attempts. The timeline displays outcomes and UTC timestamps. It starts with the existing latest outcome and pinned verification, then grows as backups run. NAS status sends an in-app notification to `clouddrive-admin` when a drive check needs attention, a volume reaches 90% usage, or the backup fails or becomes overdue. Ubuntu's free-space sample remains available when the drive checks fail. An additional advisory notification marks Ubuntu critical below 8 GiB free because Linux, Docker and staging share that filesystem. A condition alerts again after it clears and recurs.
 
-After an interrupted or capacity-constrained direct WebDAV overwrite, verify the destination against the original before syncing the change to other devices. The signed 35.0.4 capacity test returned HTTP 204 on a streamed replacement even though the active bytes changed. **Versions** and the verified backup provide recovery points. The isolated test recovered the exact prior version into a separate file. Live Cloudey uses the signed DAV implementation, and the local overwrite candidate runs only in isolated review. [Signed release gate](feature-validation.md#signed-release-gate) · [Local overwrite candidate](feature-validation.md#local-overwrite-candidate) · [Nextcloud issue](https://github.com/nextcloud/server/issues/62853)
+### Check root storage headroom
+
+`df -h /` measures space currently available in the mounted filesystem. Unallocated LVM extents are measured separately. For a root LV backed by a single physical volume, identify that specific volume from the mounted root device. Have an administrator capture an owner-only report from `pvs` using `--readonly`, `--nohints`, `--devices` restricted to that volume, and `--reportformat json --units b --nosuffix`. Include `pv_name,pv_free,pv_pe_count,pv_pe_alloc_count,vg_name,vg_free,vg_extent_size,vg_extent_count,vg_free_count` in the report. [LVM physical volume reporting](https://man7.org/linux/man-pages/man8/pvs.8.html)
+
+```sh
+python3 -B deploy/root_headroom.py --lvm-report "$private_report" --target-gib 16
+```
+
+The check reconciles the report with the live root device and shows an extent budget for the target. Its projection is an upper bound before filesystem overhead and reserve. Use a freshly captured report for decisions. The check reads the supplied report and current filesystem counters without changing storage.
+
+For a later, separately approved move, inventory the named volumes and bind mounts of running and stopped containers. Include rollback guests and shared runtime images. Keep the original paths and data intact while copying each approved path to separately identified storage. Verify file checksums, permissions and access from the affected guest before changing its mount. Copies and retained rollback data continue to consume storage until the owner authorizes what to discard.
 
 ### Direct WebDAV request buffer
+
+After an interrupted or capacity-constrained direct WebDAV overwrite, verify the destination against the original before syncing the change to other devices. The signed 35.0.4 capacity test returned HTTP 204 on a streamed replacement even though the active bytes changed. **Versions** and the verified backup provide recovery points. The isolated test recovered the exact prior version into a separate file. Live Cloudey uses the signed DAV implementation, and the local overwrite candidate runs only in isolated review. [Signed release gate](feature-validation.md#signed-release-gate) · [Local overwrite candidate](feature-validation.md#local-overwrite-candidate) · [Nextcloud issue](https://github.com/nextcloud/server/issues/62853)
 
 The reviewed edge configuration buffers complete direct file PUT bodies, including File Drop, before sending them to Nextcloud. It finishes forwarding a fully received body if the client disconnects during publication. Keep the request limit at 1 GiB per direct PUT and the edge limit at 16 active direct PUTs. Excess requests return HTTP 429. Nextcloud's chunk upload endpoint continues to stream, so large chunked uploads keep their existing path. Edge failures on these direct paths log status, upstream status and byte count without filenames or share tokens. [Nginx request buffering](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_request_buffering)
 
