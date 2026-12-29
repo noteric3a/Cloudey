@@ -35,6 +35,12 @@ The folder row’s **Sync all** action cached three files at the root and at two
 
 A fourth file was added to the nested staging folder while Android was offline. The open folder listed it automatically after reconnection. Its contents became available offline after a second **Sync all**. The four staged and Android cache hashes matched, and the new file opened during a second offline check.
 
+## Direct user sharing with view-only access
+
+From the official Android client, a synthetic folder owner opened the folder’s **Sharing** tab, searched for a second staging account under **Add users and teams**, and selected the matching person. The sender chose **View only**, enabled **Allow download and sync**, and tapped **Send share**. Use the **View only** preset for this workflow. In this build, the **Custom permissions** form refused to continue with only **Read** selected.
+
+The server’s OCS Sharing API recorded one direct share with permission bitmask `1` (read). The recipient’s authenticated OCS listing showed that same share, and a WebDAV download from the recipient’s mounted folder matched the SHA-256 of the original. A WebDAV upload to a fresh name in the shared folder returned HTTP 403. The name remained absent when checked as the owner, whose original still matched its SHA-256. This run used a native sender and an independent protocol client for the recipient. The share, fixture and synthetic accounts remain on staging. [Nextcloud OCS Sharing API](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/OCS/ocs-share-api.html)
+
 ## User CA and native HTTPS sign-in
 
 The isolated emulator connected to `https://localhost:18880` through a private QA relay. A one-day QA root and leaf covered localhost. The guest received the public root certificate and the signing keys stayed outside its mounts. The relay forwarded requests to the existing loopback staging service and normalized staging's absolute login and grant URLs to the QA HTTPS origin. [Android network security configuration](https://developer.android.com/privacy-and-security/security-config)
@@ -65,5 +71,6 @@ The setup helper, Android guest and local relay are stopped. The test account, g
 | Native HTTPS downloaded text | `62ae07b150c9886a317690c90e60f4890aba117c5b2ca02ddb620a644f31de81` |
 | First PNG shared from Android Files | `090c31c89d91ff39b5af4f6b11bb51a666c8c195f24eeae6ab57324c88cd08f5` |
 | Second PNG shared from Android Files | `566f8db96ae07679d2fea2c671bb94eac6a39c72a2572b8840406ec51786aa70` |
+| Text downloaded by the view-only folder recipient | `05208f22053aafbde6e6dee115584542e6dae08f39ae83c3f189f092250c9959` |
 
 For device acceptance, verify the NAS certificate on the Android phone, connect through Tailscale away from home and repeat the sign-in, biometric and media workflows. Physical camera behavior and background scheduling vary by device and Android power settings. [CloudDrive client setup](clients.md)
