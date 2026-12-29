@@ -4,8 +4,20 @@
 # The project is stopped after the check. Its synthetic data and logs are retained.
 set -euo pipefail
 umask 077
+workload_args=()
+media_apps=(previewgenerator memories)
+if (($#)); then
+    if [[ $# -ne 2 || $1 != --raw || ! -r $2 ]]; then
+        printf 'Usage: %s [--raw approved-sony-sample.ARW]\n' "$0" >&2
+        exit 2
+    fi
+    workload_args=(--raw "$(realpath -- "$2")")
+    media_apps+=(camerarawpreviews)
+fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-source "$HOME/.local/share/ee-clouddrive/production/operator.env"
+if [[ -r "$HOME/.local/share/ee-clouddrive/production/operator.env" ]]; then
+    source "$HOME/.local/share/ee-clouddrive/production/operator.env"
+fi
 
 compose_binary=${CLOUD_COMPOSE_BIN:-docker-compose}
 command -v "$compose_binary" >/dev/null
@@ -14,7 +26,7 @@ db_image=$(sed -n 's/^DB_IMAGE=//p' deploy/images.env)
 cache_image=$(sed -n 's/^CACHE_IMAGE=//p' deploy/images.env)
 docker image inspect "$app_image" "$db_image" "$cache_image" >/dev/null
 
-device="/dev/disk/by-uuid/${CLOUD_NVME_UUID:?}"
+device="/dev/disk/by-uuid/${CLOUD_NVME_UUID:?Set CLOUD_NVME_UUID to the approved QA volume ID.}"
 mountpoint=/var/lib/docker/volumes/ee-nvme/_data
 test "$(docker volume inspect ee-nvme --format '{{.Driver}} {{.Mountpoint}} {{index .Options "device"}}')" = "local $mountpoint $device"
 test "$(findmnt -rn -M "$mountpoint" -o SOURCE,FSTYPE)" = "$device ext4"
@@ -95,7 +107,7 @@ services:
           subpath: CloudDriveRecoveryDrills/${RESTORE_PROJECT:?}/cron
     cpus: 0.75
     mem_limit: 768m
-    pids_limit: 40
+    pids_limit: 64
 secrets:
   admin_bootstrap:
     file: ${RESTORE_STATE:?}/admin-bootstrap
@@ -153,11 +165,11 @@ for i in {1..80}; do
     sleep 1
 done
 docker exec "$app" curl -fsS http://127.0.0.1/status.php | grep -Fq '"installed":true'
-docker exec ee-clouddrive-production-app-1 tar -C /var/www/html/custom_apps -cf - previewgenerator memories \
+docker exec ee-clouddrive-production-app-1 tar -C /var/www/html/custom_apps -cf - "${media_apps[@]}" \
     | docker exec -i --user www-data "$app" tar -C /var/www/html/custom_apps -xf -
 occ=(docker exec --user www-data "$app" php occ)
-"${occ[@]}" app:enable previewgenerator memories >> "$state/setup.log" 2>&1
-for app_id in previewgenerator memories; do
+"${occ[@]}" app:enable "${media_apps[@]}" >> "$state/setup.log" 2>&1
+for app_id in "${media_apps[@]}"; do
     "${occ[@]}" integrity:check-app "$app_id" > "$state/integrity-$app_id.log"
     test ! -s "$state/integrity-$app_id.log"
 done
@@ -166,7 +178,17 @@ done
 "${occ[@]}" config:system:set loglevel --type=integer --value=0
 "${occ[@]}" config:system:set memories.exiftool_no_local --type=boolean --value=true
 "${occ[@]}" config:system:set memories.vips.path --value=/usr/bin/vips
+if ((${#workload_args[@]})); then
+    "${occ[@]}" config:system:set memories.vips.direct --type=boolean --value=true
+    "${occ[@]}" config:system:set memories.vips.raw.enabled --type=boolean --value=true
+    "${occ[@]}" config:system:set preview_ffmpeg_path --value=/usr/bin/ffmpeg
+    index=0
+    for provider in PNG JPEG GIF BMP XBitmap Krita WebP MarkDown TXT OpenDocument Movie HEIC; do
+        "${occ[@]}" config:system:set enabledPreviewProviders "$index" --value="OC\\Preview\\$provider"
+        index=$((index+1))
+    done
+fi
 for key in squareSizes widthSizes heightSizes; do
     "${occ[@]}" config:app:set previewgenerator "$key" --value='256 1024'
 done
-python3 -B tests/preview_jobs_workload.py "$project" "$app" "$db" "$cron" "$state"
+python3 -B tests/preview_jobs_workload.py "$project" "$app" "$db" "$cron" "$state" "${workload_args[@]}"
