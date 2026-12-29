@@ -5,21 +5,27 @@ set -o noclobber
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-test -x .tools/compose
-test -x .tools/restic
-test "$(df --output=avail -B1 / | tail -n1)" -ge 8000000000
-base="$HOME/.local/share/ee-clouddrive"
-test ! -L "$base"
-test -O "$base"
-test "$(stat -c %a "$base")" = 700
-state=$(mktemp -d "$base/history-share-drill-XXXXXXXX")
+compose_binary=$(realpath -e "${CLOUDDRIVE_COMPOSE:-$PWD/.tools/compose}")
+restic_binary=$(realpath -e "${CLOUD_RESTIC_BIN:-$PWD/.tools/restic}")
+test -x "$compose_binary"
+test -x "$restic_binary"
+unset DOCKER_CONTEXT
+export DOCKER_HOST=unix:///var/run/docker.sock
+test "$(findmnt -n -o FSTYPE -T /dev/shm)" = tmpfs
+if [[ $(df --output=avail -B1 /dev/shm | tail -n1) -lt $((5 * 1024**3 / 2)) ]]; then
+    printf '%s\n' 'The full recovery drill needs at least 2.5 GiB free on /dev/shm.' >&2
+    exit 1
+fi
+state=$(mktemp -d /dev/shm/history-share-drill-XXXXXXXX)
 suffix=$(basename "$state" | sed 's/^history-share-drill-//' | tr '[:upper:]' '[:lower:]')
 origin_project="ee-clouddrive-history-before-$suffix"
 restore_project="ee-clouddrive-history-after-$suffix"
-app_image=sha256:a67bfa4bfeca452cfe8897f5e4a5867bdfc6e3fc3443ecbfaa7a4d85abea86c7
-database_image=mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
-cache_image=redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
-docker image inspect "$app_image" "$database_image" "$cache_image" >/dev/null
+app_image=$(sed -nE 's/^APP_IMAGE=(nextcloud:[a-zA-Z0-9_.-]+@sha256:[a-f0-9]{64})$/\1/p' deploy/images.env)
+[[ $app_image =~ ^nextcloud:[a-zA-Z0-9_.-]+@sha256:[a-f0-9]{64}$ ]]
+app_image_id=$(docker image inspect --format '{{.Id}}' "$app_image")
+backend_images=$(python3 -IB deploy/recovery_runtime.py select < deploy/images.env)
+read -r database_image cache_image <<< "$backend_images"
+docker image inspect "$database_image" "$cache_image" >/dev/null
 
 for project in "$origin_project" "$restore_project"; do
     test -z "$(docker ps -a --filter "label=com.docker.compose.project=$project" --format '{{.ID}}')"
@@ -47,21 +53,39 @@ for role in ('owner', 'reader', 'outsider'):
 PY
 # Service users read these mounts through an owner-only host directory.
 chmod 644 "$state/database-root" "$state/database-password" "$state/cache-password" "$state/cache.conf"
-cat > "$state/recovery.env" <<ENV
+mkdir -p "$state/source"/{html,files,database} "$state/restore"/{html,files,database}
+cat > "$state/storage.yaml" <<'YAML'
+volumes:
+  restored-html:
+    driver_opts: { type: none, o: bind, device: "${DRILL_DATA:?}/html" }
+  restored-files:
+    driver_opts: { type: none, o: bind, device: "${DRILL_DATA:?}/files" }
+  restored-db:
+    driver_opts: { type: none, o: bind, device: "${DRILL_DATA:?}/database" }
+YAML
+write_environment() {
+    local profile=$1 database_image=$2 cache_image=$3
+    cat > "$state/$profile.env" <<ENV
 RESTORE_STATE=$state
 RESTORE_APP_IMAGE=$app_image
 RESTORE_DB_IMAGE=$database_image
 RESTORE_CACHE_IMAGE=$cache_image
+DRILL_DATA=$state/$profile
 ENV
+}
 
-compose=(.tools/compose --env-file "$state/recovery.env" --file compose.recovery.yaml)
-source_stack=("${compose[@]}" --project-name "$origin_project")
-restored_stack=("${compose[@]}" --project-name "$restore_project")
+compose=(env -u RESTORE_STATE -u RESTORE_APP_IMAGE -u RESTORE_DB_IMAGE -u RESTORE_CACHE_IMAGE -u DRILL_DATA
+         "$compose_binary" --file compose.recovery.yaml --file "$state/storage.yaml")
+write_environment source "$database_image" "$cache_image"
+source_stack=("${compose[@]}" --env-file "$state/source.env" --project-name "$origin_project")
+restored_stack=()
 stop_drill() {
     local result=$?
     trap - EXIT
     "${source_stack[@]}" stop || result=1
-    "${restored_stack[@]}" stop || result=1
+    if (( ${#restored_stack[@]} )); then
+        "${restored_stack[@]}" stop || result=1
+    fi
     printf 'Both private projects and all drill data retained at %s\n' "$state"
     exit "$result"
 }
@@ -72,6 +96,15 @@ assert_isolated() {
     test -n "$service_id"
     test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{len .HostConfig.PortBindings}}' "$service_id")" = "$project $service 0"
     test "$(docker network inspect "$network" --format '{{.Internal}} {{index .Labels "com.docker.compose.project"}}')" = "true $project"
+    test "$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$service_id")" = "$network"
+}
+
+observe_backends() {
+    local project=$1 database=$2 cache=$3
+    assert_isolated "$project" "$database" db
+    assert_isolated "$project" "$cache" cache
+    docker inspect --type=container "$database" "$cache" |
+        python3 -IB -c 'import json,sys; sys.path.insert(0,"deploy"); from recovery_runtime import observed_backends; print(*observed_backends(json.load(sys.stdin),project=sys.argv[1]))' "$project"
 }
 
 configure_endpoint() {
@@ -91,11 +124,18 @@ wait_for_http() {
 
 "${source_stack[@]}" up -d --wait seed db cache
 source_seed=$("${source_stack[@]}" ps -q seed)
+source_db=$("${source_stack[@]}" ps -q db)
+source_cache=$("${source_stack[@]}" ps -q cache)
+source_runtime=$(observe_backends "$origin_project" "$source_db" "$source_cache")
+read -r source_database_id captured_database captured_database_id _ captured_cache captured_cache_id <<< "$source_runtime"
+test "$(docker image inspect --format '{{.Id}}' "$captured_database")" = "$captured_database_id"
+test "$(docker image inspect --format '{{.Id}}' "$captured_cache")" = "$captured_cache_id"
 test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{.HostConfig.NetworkMode}}' "$source_seed")" = "$origin_project none"
 "${source_stack[@]}" exec -T -u 0 seed chown 33:33 /srv/clouddrive
 "${source_stack[@]}" up -d --wait app
 source_app=$("${source_stack[@]}" ps -q app)
 assert_isolated "$origin_project" "$source_app" app
+test "$(docker inspect --format '{{.Image}}' "$source_app")" = "$app_image_id"
 source_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$source_app")
 source_subnet=$(docker network inspect "${origin_project}_isolated" --format '{{(index .IPAM.Config 0).Subnet}}')
 wait_for_http "$source_ip"
@@ -116,35 +156,64 @@ python3 -BEs tests/history_share_recovery.py prepare "$state" "$source_ip" "$sou
 "${source_stack[@]}" stop app
 test "$(docker inspect --format '{{.State.Running}}' "$source_app")" = false
 mkdir "$state/capture" "$state/recovered"
-"${source_stack[@]}" exec -T db sh -ec '
+test "$(observe_backends "$origin_project" "$source_db" "$source_cache")" = "$source_runtime"
+docker exec "$source_database_id" sh -ec '
     MYSQL_PWD=$(cat /run/secrets/database_password)
     export MYSQL_PWD
     exec mariadb-dump --user=clouddrive --single-transaction --quick --skip-lock-tables --skip-add-drop-table clouddrive
 ' > "$state/capture/database.sql"
 "${source_stack[@]}" exec -T -u 0 seed tar -czf - -C /srv/clouddrive . > "$state/capture/files.tar.gz"
 "${source_stack[@]}" exec -T -u 0 seed tar -czf - -C /var/www/html config custom_apps .htaccess > "$state/capture/application.tar.gz"
+mkdir -p "$state/deployment/deploy"
+printf 'Application image %s\nDatabase image %s\nCache image %s\n' \
+    "$app_image_id" "$captured_database" "$captured_cache" > "$state/deployment/deployment-info"
+printf 'DB_IMAGE=mariadb:12.1@sha256:%064d\nCACHE_IMAGE=redis:8.0@sha256:%064d\n' 1 2 \
+    > "$state/deployment/deploy/images.env"
+tar --create --file="$state/capture/deployment.tar" --directory="$state/deployment" deployment-info deploy/images.env
 "${source_stack[@]}" stop
 
-restic=("$PWD/.tools/restic" --no-cache --repo "$state/encrypted" --password-file "$state/restic-password")
+restic=("$restic_binary" --no-cache --repo "$state/encrypted" --password-file "$state/restic-password")
 "${restic[@]}" init
 (
     cd -- "$state/capture"
-    "${restic[@]}" backup --tag history-share-recovery database.sql files.tar.gz application.tar.gz
+    "${restic[@]}" backup --tag history-share-recovery database.sql files.tar.gz application.tar.gz deployment.tar
 )
 "${restic[@]}" check --read-data
-"${restic[@]}" restore latest --target "$state/recovered" --verify --overwrite never
+if ! "${restic[@]}" restore latest --target "$state/recovered" --verify --overwrite never > "$state/restore.log" 2>&1; then
+    printf '%s\n' 'Encrypted restore failed. Check the private restore.log in the evidence directory.' >&2
+    exit 1
+fi
 recovered="$state/recovered"
 if ! test -f "$recovered/database.sql"; then
     recovered="$recovered$state/capture"
 fi
-for artifact in database.sql files.tar.gz application.tar.gz; do
+for artifact in database.sql files.tar.gz application.tar.gz deployment.tar; do
     test -s "$recovered/$artifact"
     cmp -s "$state/capture/$artifact" "$recovered/$artifact"
 done
+printf '%s\n' 'Verified all four restored artifacts against the original captures.'
 "${restic[@]}" snapshots --json > "$state/snapshot.json"
+
+tar --extract --to-stdout --file="$recovered/deployment.tar" deployment-info deploy/images.env \
+    > "$state/verified-deployment-info"
+grep -Fxq "Application image $app_image_id" "$state/verified-deployment-info"
+restore_images=$(python3 -IB deploy/recovery_runtime.py select < "$state/verified-deployment-info")
+read -r restore_database restore_cache <<< "$restore_images"
+test "$restore_database" = "$captured_database" && test "$restore_cache" = "$captured_cache"
+legacy_images=$(tar --extract --to-stdout --file="$recovered/deployment.tar" deploy/images.env |
+    python3 -IB deploy/recovery_runtime.py select)
+test "$restore_images" != "$legacy_images"
+write_environment restore "$restore_database" "$restore_cache"
+restored_stack=("${compose[@]}" --env-file "$state/restore.env" --project-name "$restore_project")
 
 "${restored_stack[@]}" up -d --wait seed db cache
 restored_seed=$("${restored_stack[@]}" ps -q seed)
+target_db=$("${restored_stack[@]}" ps -q db)
+target_cache=$("${restored_stack[@]}" ps -q cache)
+target_runtime=$(observe_backends "$restore_project" "$target_db" "$target_cache")
+read -r _ restore_database restore_database_id _ restore_cache restore_cache_id <<< "$target_runtime"
+test "$captured_database" = "$restore_database" && test "$captured_database_id" = "$restore_database_id"
+test "$captured_cache" = "$restore_cache" && test "$captured_cache_id" = "$restore_cache_id"
 test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{.HostConfig.NetworkMode}}' "$restored_seed")" = "$restore_project none"
 for volume in restored-html restored-files restored-db; do
     test "$(docker volume inspect "${restore_project}_$volume" --format '{{index .Labels "com.docker.compose.project"}}')" = "$restore_project"
@@ -170,6 +239,7 @@ done
 "${restored_stack[@]}" up -d --wait app
 restored_app=$("${restored_stack[@]}" ps -q app)
 assert_isolated "$restore_project" "$restored_app" app
+test "$(docker inspect --format '{{.Image}}' "$restored_app")" = "$app_image_id"
 restored_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$restored_app")
 restored_subnet=$(docker network inspect "${restore_project}_isolated" --format '{{(index .IPAM.Config 0).Subnet}}')
 wait_for_http "$restored_ip"
@@ -177,3 +247,13 @@ configure_endpoint "$restored_app" "$restored_ip"
 "${restored_stack[@]}" exec -T --user www-data app php occ status --output=json > "$state/restored-status.json"
 test "$(docker inspect --format '{{.State.Running}}' "$source_app")" = false
 python3 -BEs tests/history_share_recovery.py verify "$state" "$restored_ip" "$restored_subnet"
+python3 -IB - "$state" "$restore_database" "$restore_cache" "$app_image_id" <<'PY'
+import json, pathlib, sys
+state, database, cache, application = sys.argv[1:]
+with (pathlib.Path(state) / 'runtime-result.json').open('x') as output:
+    json.dump({'database_image': database, 'cache_image': cache, 'application_image_id': application,
+               'encrypted_archive_check': 'all-data', 'conflicting_checkout_pins_ignored': True,
+               'recorded_image_ids_verified': True, 'authenticated_dav_history_and_shares_verified': True},
+              output, indent=2)
+    output.write('\n')
+PY
