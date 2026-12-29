@@ -99,6 +99,7 @@ The browser and remote WebDAV checks verify the listed workflows on this NAS. Na
 
 ## Native Android acceptance
 
+- A native Android sender shared a staging folder with **View only** access and downloads allowed. The independent recipient downloaded the exact SHA-256 through WebDAV and received HTTP 403 on upload. No file appeared at the attempted path. Physical-device and remote Tailscale checks remain open. [Android sharing evidence](docs/android-staging.md#direct-user-sharing-with-view-only-access)
 - The official Android client signed in through Android Chrome on a separate Android 16 emulator. A verified download opened from cache in airplane mode. Android's share sheet identified the cached file. A manual upload and an automatic camera-folder upload both matched SHA-256 at the staging server. The camera copy was absent during the metered interval and present after validated unmetered Wi-Fi returned. Two initial attempts failed to get an HTTP response. Completion was observed after reopening the app, so background-only operation still needs testing on a physical phone. [Android staging results](docs/android-staging.md)
 - The Ubuntu volume reported 90.4% usage and 13.5 GB available. The dashboard delivered its storage warning. The application and encrypted repository use the separate NVMe and TEAM SSD volumes, respectively. The retained large recovery tests require a fresh capacity check before another run.
 
