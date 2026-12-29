@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Issue the CloudDrive server certificate from a dedicated, name-constrained CA.
+# Issue the Cloudey server certificate from a dedicated, name-constrained CA.
 set -euo pipefail
 umask 077
 state="$HOME/.local/share/ee-clouddrive/production"
@@ -8,7 +8,7 @@ name=$(sed -n 's/^CLOUD_HOST=\([a-z0-9.-]*\):9445$/\1/p' "$state/runtime.env")
 test -d "$state" && test ! -L "$state"
 mkdir -m700 "$state/ca" "$state/tls"
 openssl req -new -x509 -newkey rsa:3072 -noenc -sha256 -days 1825 \
-    -subj '/CN=ee CloudDrive Root' \
+    -subj '/CN=Cloudey Root' \
     -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
     -addext 'keyUsage=critical,keyCertSign,cRLSign' \
     -addext "nameConstraints=critical,permitted;DNS:$name" \

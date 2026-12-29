@@ -18,8 +18,8 @@ final class Snapshot {
     private const SHARES = [
         'Ubuntu' => 'Operating system, Docker and staging',
         'NAS' => 'NAS share',
-        'SSD' => 'SSD share and CloudDrive backups',
-        'NVMe' => 'NVMe share and primary CloudDrive data',
+        'SSD' => 'SSD share and Cloudey backups',
+        'NVMe' => 'NVMe share and primary Cloudey data',
     ];
 
     public function read(): array {

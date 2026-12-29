@@ -6,7 +6,7 @@ declare(strict_types=1);
     <header class="ee-transfer-header">
         <div>
             <h1 id="ee-transfer-title">Transfers</h1>
-            <p>Upload files and folders to your CloudDrive.</p>
+            <p>Upload files and folders to Cloudey.</p>
         </div>
         <a class="ee-transfer-files" href="<?php p($_['filesUrl']); ?>">Open Files</a>
     </header>

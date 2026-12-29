@@ -11,7 +11,7 @@ resume_web() {
     local deadline=$((SECONDS + 60))
     until ready; do
         if ((SECONDS >= deadline)); then
-            printf '%s\n' 'CloudDrive app readiness timed out.' >&2
+            printf '%s\n' 'Cloudey app readiness timed out.' >&2
             return 1
         fi
         sleep 1

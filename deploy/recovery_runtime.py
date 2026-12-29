@@ -60,7 +60,7 @@ if __name__ == '__main__':
         else:
             raise ValueError('Use the observe or select command.')
     except (AttributeError, KeyError, TypeError):
-        raise SystemExit('Invalid CloudDrive recovery runtime metadata.') from None
+        raise SystemExit('Invalid Cloudey recovery runtime metadata.') from None
     except json.JSONDecodeError:
         raise SystemExit('Invalid running container metadata.') from None
     except ValueError as error:

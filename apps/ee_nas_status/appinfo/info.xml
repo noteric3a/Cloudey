@@ -2,11 +2,11 @@
 <info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
     <id>ee_nas_status</id>
     <name>NAS status</name>
-    <summary>Read-only host health for CloudDrive administrators</summary>
+    <summary>Read-only host health for Cloudey administrators</summary>
     <description>Displays a sanitized local snapshot of NAS resources and drive health.</description>
     <version>0.1.0</version>
     <licence>AGPL-3.0-or-later</licence>
-    <author>CloudDrive</author>
+    <author>Cloudey</author>
     <namespace>EeNasStatus</namespace>
     <category>monitoring</category>
     <dependencies>

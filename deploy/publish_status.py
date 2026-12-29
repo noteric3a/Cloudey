@@ -148,17 +148,17 @@ def incident_states(report):
         yield f'storage:{label}', message if state else state
         if label == 'Ubuntu' and type(volume.get('critical')) is bool:
             root_critical = volume['critical']
-    message = 'Ubuntu has less than 8 GiB free. Linux, Docker and CloudDrive staging share this volume.'
+    message = 'Ubuntu has less than 8 GiB free. Linux, Docker and Cloudey staging share this volume.'
     yield 'storage:Ubuntu:critical', message if root_critical else root_critical
     backup_report = report['backup']
     last_verified = backup_report.get('last_verified_at')
     if backup_report['status'] == 'failed':
-        backup_warning = 'The latest CloudDrive backup verification failed.'
+        backup_warning = 'The latest Cloudey backup verification failed.'
     elif last_verified is None:
         backup_warning = None
     else:
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(last_verified)).total_seconds()
-        backup_warning = 'CloudDrive has gone over 36 hours without a verified backup.' if age > 36 * 3600 else False
+        backup_warning = 'Cloudey has gone over 36 hours without a verified backup.' if age > 36 * 3600 else False
     yield 'backup', backup_warning
 
 def publish_alerts(report):
@@ -180,7 +180,7 @@ def publish_alerts(report):
         if messages:
             subprocess.run([
                 '/usr/bin/docker', 'exec', '--user', '33:33', 'ee-clouddrive-production-app-1',
-                '/usr/local/bin/php', 'occ', 'notification:generate', 'clouddrive-admin', 'CloudDrive NAS needs attention',
+                '/usr/local/bin/php', 'occ', 'notification:generate', 'clouddrive-admin', 'Cloudey NAS needs attention',
                 '--long-message', '\n'.join(messages),
             ], check=True, timeout=12, capture_output=True)
         if pending != active:
@@ -204,7 +204,7 @@ def publish():
 
     state = STATE.lstat()
     if STATE.is_symlink() or not stat.S_ISDIR(state.st_mode) or state.st_uid != os.getuid() or state.st_mode & 0o077:
-        raise OSError("CloudDrive state is not private")
+        raise OSError("Cloudey state is not private")
     OUTPUT.mkdir(mode=0o755, exist_ok=True)
     folder = OUTPUT.lstat()
     if OUTPUT.is_symlink() or not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.getuid():
@@ -223,7 +223,7 @@ def publish():
         publish_alerts(result)
     except (ValueError, OSError, subprocess.SubprocessError):
         print('NAS status is available. Delivery of its administrator alert will be retried.', file=sys.stderr)
-    print(f"CloudDrive status refreshed at {result['generated_at']}")
+    print(f"Cloudey status refreshed at {result['generated_at']}")
     return source.returncode
 
 if __name__ == "__main__":
@@ -236,7 +236,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--require-idle-uploads"]:
         if uploads() == {"status": "observed", "pending_collections": 0}:
             raise SystemExit(0)
-        raise SystemExit("CloudDrive uploads are open or the live count is unavailable.")
+        raise SystemExit("Cloudey uploads are open or the live count is unavailable.")
     if len(sys.argv) != 1:
         raise SystemExit("Usage: publish_status.py [--require-idle-uploads | --record-backup-history directory]")
     try:

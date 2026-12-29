@@ -1,5 +1,5 @@
 [Unit]
-Description=Refresh the CloudDrive admin dashboard
+Description=Refresh the Cloudey admin dashboard
 
 [Timer]
 OnStartupSec=30s

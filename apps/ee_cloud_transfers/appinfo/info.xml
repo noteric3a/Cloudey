@@ -2,11 +2,11 @@
 <info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
     <id>ee_cloud_transfers</id>
     <name>Transfers</name>
-    <summary>Resumable uploads for CloudDrive</summary>
-    <description>Send files and folders to CloudDrive and resume interrupted uploads through the standard WebDAV endpoint.</description>
+    <summary>Resumable uploads for Cloudey</summary>
+    <description>Send files and folders to Cloudey and resume interrupted uploads through the standard WebDAV endpoint.</description>
     <version>0.1.0</version>
     <licence>AGPL-3.0-or-later</licence>
-    <author>CloudDrive</author>
+    <author>Cloudey</author>
     <namespace>EeCloudTransfers</namespace>
     <category>files</category>
     <dependencies>

@@ -1,4 +1,4 @@
-# Develop CloudDrive
+# Develop Cloudey
 
 Start each change from `main` on a branch. Commit the change and its relevant checks, then open a pull request against `main`. Include the workflow you exercised, the expected result and any real-device or production checks still pending. Land changes through pull requests. Keep deployment credentials, certificate keys, recovery archives, logs and personal media outside Git.
 

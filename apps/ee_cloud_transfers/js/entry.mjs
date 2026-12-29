@@ -41,7 +41,7 @@ function loadSession() {
 	const decoded = Uint8Array.from(atob(input?.value ?? ''), character => character.charCodeAt(0))
 	const state = JSON.parse(new TextDecoder().decode(decoded))
 	if (typeof state.userId !== 'string' || !state.userId || typeof state.baseUrl !== 'string') {
-		throw new Error('This session needs a CloudDrive sign-in.')
+		throw new Error('This session needs a Cloudey sign-in.')
 	}
 	return state
 }
