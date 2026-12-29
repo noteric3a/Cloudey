@@ -92,6 +92,8 @@ The recovered app returned HTTP 500 for both capacity faults and kept the origin
 
 For an application image built on the official base, also pass `--derived-image sha256:<local-image-id>` alongside `--signed-image`. The gate confirms that the derivative extends the pinned base layer sequence and retains the same release. It verifies the installed core and DAV signatures before applying the recovered files in the fixture. The exact production media image passed this isolated test with new synthetic accounts, including both capacity faults and checks of the app and worker mounts. A full restore from the regular production backup and a test using the production filesystem layout are still open.
 
+The rehearsal also recaptures the installed guard from both running roles and compares that archive byte for byte with the restored source. Capture requires distinct containers on the same image, the same two read-only file binds in both roles and exact reviewed hashes from inside each container. Pairing a guarded app with a stock worker was refused before an archive was written. This gives a regular backup job a way to record what the running services actually used. The regular backup receipt does not yet include that capture.
+
 ## Upstream references
 
 - [Nextcloud supported releases](https://github.com/nextcloud/server/wiki/Maintenance-and-Release-Schedule) and [official Docker image configuration](https://github.com/nextcloud/docker/blob/master/README.md)

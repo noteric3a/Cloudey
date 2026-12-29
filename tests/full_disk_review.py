@@ -527,7 +527,18 @@ exec php occ maintenance:install --no-interaction --admin-user=qa-capacity-boots
                 verify_guard_mounts(role, release[1], mounts)
             require(status(dav)['versionstring'] == release[2], 'Restored guard app release changed.')
             verify_overlay_integrity(tested)
+            stock = start('cron-stock', release[1], app_mounts, env,
+                          memory='192m', command=('sleep', '600'))
+            archive = scratch / 'active-guard.tar'
+            capture = [sys.executable, '-B', ROOT / 'deploy/dav_overlay_bundle.py', 'capture', tested]
+            mixed = subprocess.run([*capture, stock, archive], capture_output=True, text=True, timeout=30, check=False)
+            require(mixed.returncode != 0 and 'bind each reviewed file read-only' in mixed.stderr and not archive.exists(),
+                    'Guard capture accepted mixed guarded and stock roles.')
+            subprocess.run([*capture, worker, archive], check=True, timeout=30)
+            require(archive.read_bytes() == (scratch / 'restored-dav-guard.tar').read_bytes(),
+                    'Active app and worker produced a different guard archive.')
             package.update({'both_runtime_mounts_verified': True, 'expected_signature_differences_only': True})
+            package.update({'mixed_runtime_rejected': True, 'running_roles_recapture_byte_match': True})
         else:
             identity = verify_signed_source(tested, dav, release)
         yield tested, dav, identity, fixtures, package
@@ -947,7 +958,10 @@ def main():
                                              guarded=args.packaged_guard, chunked_request=chunked)
                     except SmokeError as error:
                         cases[mode] = {'passed': False, 'error': str(error)}
-            result = {'mode': 'packaged_guard' if args.packaged_guard else 'signed_release', 'source': identity,
+            mode = 'packaged_guard' if args.packaged_guard else 'signed_release'
+            if args.derived_image:
+                mode += '_derived_image'
+            result = {'mode': mode, 'source': identity,
                       'native_workflows': workflows, 'capacity': cases,
                       'passed': all(case['passed'] for case in cases.values())
                       and all(check == 'passed' for check in workflows.values())}
