@@ -1,0 +1,44 @@
+:root {
+    color-scheme: light dark;
+    font: 1rem/1.6 system-ui, sans-serif;
+    color: CanvasText;
+    background: Canvas;
+}
+
+body {
+    margin: 0;
+    display: grid;
+    min-block-size: 100vh;
+    min-block-size: 100svh;
+    place-items: center;
+}
+
+main {
+    max-inline-size: 28rem;
+    margin-inline: auto;
+    padding: clamp(1.25rem, 6vw, 2.5rem);
+}
+
+img {
+    display: block;
+    border-radius: 1rem;
+}
+
+h1 {
+    font-size: clamp(1.85rem, 8vw, 2.6rem);
+    line-height: 1.2;
+    margin-block: 1rem 0;
+}
+
+ol {
+    padding-inline-start: 1.5rem;
+    margin-block: 1.25rem;
+}
+
+a {
+    color: LinkText;
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 44px;
+    text-underline-offset: 0.2em;
+}
