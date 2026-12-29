@@ -18,6 +18,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 from threading import Barrier
 import time
 from urllib.parse import urlsplit
@@ -284,28 +285,46 @@ def verify_signed_source(container, dav, release):
             'runtime_sha256': hashes, 'core_integrity': 'passed', 'dav_integrity': 'passed'}
 
 
+def signed_scratch(marker):
+    memory = Path('/dev/shm')
+    backing = subprocess.run(['findmnt', '-n', '-o', 'FSTYPE', '-T', str(memory)],
+                             capture_output=True, text=True, timeout=5)
+    require(backing.returncode == 0 and backing.stdout.strip() == 'tmpfs',
+            'The signed capacity fixture requires a memory-backed /dev/shm.')
+    capacity = os.statvfs(memory)
+    require(capacity.f_bavail * capacity.f_frsize >= 2 * 1024 * MIB,
+            'The signed capacity fixture requires 2 GiB free in /dev/shm.')
+    return Path(tempfile.mkdtemp(prefix='cloudey-capacity-' + marker + '-', dir=memory))
+
+
 @contextmanager
 def signed_fault_app(directory, marker, release):
     _, db, cache, network = review_scope()
     prefix = PROJECT + '-signed-' + marker
+    scratch = signed_scratch(marker)
+    with (directory / 'scratch-location').open('x') as location:
+        location.write(str(scratch) + '\n')
+    print(f'Private signed capacity scratch: {scratch}', flush=True)
     containers = []
 
-    def bind(source, target):
-        return f'type=bind,src={source},dst={target},readonly'
+    def bind(source, target, *, readonly=True):
+        access = ',readonly' if readonly else ''
+        return f'type=bind,src={source},dst={target}{access}'
 
     def private_file(name, content):
-        path = directory / name
+        path = scratch / name
         with path.open('x') as stream:
             stream.write(content + '\n')
         path.chmod(0o444)
         return path
 
-    def volume_mount(role, target):
-        name = prefix + '-' + role
-        require(name not in docker('volume', 'ls', '--filter', f'name={name}', '--format', '{{.Name}}').splitlines(),
-                'The signed fixture volume must be new.')
-        docker('volume', 'create', '--label', 'io.ee.purpose=clouddrive-signed-capacity-qa', name)
-        return f'type=volume,src={name},dst={target},volume-nocopy'
+    def data_mount(role, target):
+        data = scratch / role
+        data.mkdir(mode=0o755)
+        # The private parent contains the scratch tree. Services need access to
+        # the individual directory inside their own container.
+        data.chmod(0o755)
+        return bind(data, target, readonly=False)
 
     def start(role, image, mounts, env, *, memory='896m', command=()):
         name = prefix + '-' + role
@@ -319,6 +338,9 @@ def signed_fault_app(directory, marker, release):
         require(not scoped['HostConfig']['PortBindings'] and scoped['HostConfig']['NetworkMode'] == NETWORK
                 and scoped['Config']['Labels'].get('io.ee.purpose') == 'clouddrive-signed-capacity-qa',
                 'The signed fixture container did not match its private scope.')
+        require(all(mount['Type'] == 'tmpfs' or (mount['Type'] == 'bind'
+                    and Path(mount['Source']).is_relative_to(scratch)) for mount in scoped['Mounts']),
+                'The signed fixture must use only its own memory-backed mounts.')
         docker('start', name)
         review_dav(name, network)
         return name
@@ -328,9 +350,9 @@ def signed_fault_app(directory, marker, release):
     cache_secret = secrets.token_hex(32)
     cache_password = private_file('cache-password', cache_secret)
     cache_config = private_file('redis.conf', f'protected-mode yes\nrequirepass {cache_secret}\nsave ""\nappendonly no')
-    db_mounts = [volume_mount('database', '/var/lib/mysql'), bind(password, '/run/secrets/db'),
+    db_mounts = [data_mount('database', '/var/lib/mysql'), bind(password, '/run/secrets/db'),
                  bind(db_root, '/run/secrets/db_root')]
-    app_mounts = [volume_mount('html', '/var/www/html'), volume_mount('files', '/srv/clouddrive'),
+    app_mounts = [data_mount('html', '/var/www/html'), data_mount('files', '/srv/clouddrive'),
                   bind(password, '/run/secrets/database_password'), bind(cache_password, '/run/secrets/cache_password')]
     try:
         database = start('db', db['Image'], db_mounts,
@@ -360,7 +382,7 @@ exec php occ maintenance:install --no-interaction --admin-user=qa-capacity-boots
     --database-pass="$(cat "$MYSQL_PASSWORD_FILE")" --data-dir=/srv/clouddrive
 ''', input=secrets.token_urlsafe(40) + '\n')
         fixtures = []
-        fault_mounts = [*app_mounts, capacity_configuration(directory)]
+        fault_mounts = [*app_mounts, capacity_configuration(scratch)]
         for index, chunked in enumerate((False, True), start=1):
             owner = credentials(seed, f'qa-capacity-{marker}-{index}')
             dav_root = '/srv/clouddrive/' + owner.username
@@ -370,8 +392,10 @@ exec php occ maintenance:install --no-interaction --admin-user=qa-capacity-boots
         tested = start('app', release[1], fault_mounts, env, memory='1536m')
         dav = review_dav(tested, network)
         wait_for(lambda: ready(dav), 'The signed test app is unavailable or would require a migration.')
-        require({m['Name'] for m in inspected(tested)['Mounts'] if m['Type'] == 'volume'}
-                == {prefix + '-html', prefix + '-files'}, 'The signed app did not receive exclusively fresh named volumes.')
+        destinations = {'/var/www/html': str(scratch / 'html'), '/srv/clouddrive': str(scratch / 'files')}
+        require({m['Destination']: m['Source'] for m in inspected(tested)['Mounts'] if m['Destination'] in destinations
+                 and m['Type'] == 'bind' and m['RW']} == destinations,
+                'The signed app did not receive its own writable memory-backed data mounts.')
         for dav_root, _, _ in fixtures:
             prepare_tmpfs(tested, dav_root)
         identity = verify_signed_source(tested, dav, release)
