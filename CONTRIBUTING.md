@@ -2,6 +2,17 @@
 
 Start each change from `main` on a branch. Commit the change and its relevant checks, then open a pull request against `main`. Include the workflow you exercised, the expected result and any real-device or production checks still pending. Land changes through pull requests. Keep deployment credentials, certificate keys, recovery archives, logs and personal media outside Git.
 
+## Verify a pull request locally
+
+Run these checks from a Git checkout with Python 3.11 or newer, Bash and Node.js. They check tracked source syntax and exercise NAS alert logic with simulated readings. They run without a deployment or repository secrets.
+
+```sh
+python3 -IB tests/check_source.py
+python3 -IB tests/root_pressure_alerts.py
+```
+
+The same checks run on GitHub's hosted Ubuntu runner on pull requests. Use the isolated stage for browser, device, storage and recovery tests. [GitHub Actions runner software](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md)
+
 ## Run a local stage
 
 Install Docker with Compose and Python 3.11 or newer. Check the pinned image references in [deploy/images.env](deploy/images.env). From the checkout, run `python3 -B deploy/init_state.py stage` once and `deploy/cloud stage up -d`. The stage app binds to loopback on port 18880. Use dedicated synthetic accounts and fixtures for tests. The [acceptance matrix](docs/feature-validation.md) documents isolated review profiles and the checks needed for release.
