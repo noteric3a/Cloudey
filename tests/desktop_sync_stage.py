@@ -16,6 +16,9 @@ from transfer_safety_stage import CREATE_FILE, STAGE, StageDAV, occ, stage_ready
 from webdav_smoke import Credentials, SmokeError, require
 
 
+DESKTOP_QA_FOLDER = 'Desktop QA'
+
+
 def digest(contents):
     return hashlib.sha256(contents).hexdigest()
 
@@ -30,7 +33,7 @@ def sync(binary, exclude, profile, local, skip_file, account, password, label):
     output = subprocess.run(
         [str(binary), '--non-interactive', '--confdir', str(profile),
          '--exclude', str(exclude), '--unsyncedfolders', str(skip_file),
-         '--path', '/Desktop QA', str(local), STAGE + '/'],
+         '--path', '/' + DESKTOP_QA_FOLDER, str(local), STAGE + '/'],
         env=environment, stdin=subprocess.DEVNULL, capture_output=True,
         text=True, timeout=60,
     )
@@ -77,7 +80,7 @@ def main():
          '--no-interaction', username], password=password + '\n')
     authorization = base64.b64encode(f'{username}:{password}'.encode()).decode()
     account = Credentials(username, 'Basic ' + authorization)
-    folder = dav.path('files', account, 'Desktop QA')
+    folder = dav.path('files', account, DESKTOP_QA_FOLDER)
     dav.send('MKCOL', folder, account, (201,), label='Create synthetic desktop folder')
     print(f'Using Nextcloud {matches.group(1)}. Staging fixtures retained under {username}.', flush=True)
 

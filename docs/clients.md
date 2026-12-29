@@ -82,3 +82,19 @@ A separate Nextcloud 35.0.7 command-line run used a synthetic account on Nextclo
 | Start the relay again and run sync with the same profile | The file created on the desktop during the outage reached staging, and the new staging file reached the desktop. Both matched their original SHA-256 checksums. |
 
 `nextcloudcmd` runs once per invocation. This check verified recovery on the next run. The desktop GUI’s automatic retry, macOS Finder, Windows virtual files and iOS still require their own acceptance checks. The temporary relay is stopped and the staging fixtures were retained. [Nextcloud command-line client](https://docs.nextcloud.com/server/stable/user_manual/en/desktop/commandline.html)
+
+### Resolve a conflict in a shared folder
+
+Two independent Linux Nextcloud 35.0.7 command-line profiles synced the same folder on Nextcloud 35.0.4 staging. One account owned the folder. A direct share let the other account read, edit and create files. Each client changed the same starting revision between sync runs. The owner synced first, then the collaborator synced and received the owner’s revision at the original filename. The collaborator’s edit stayed intact in a local **conflicted copy**. [Nextcloud conflict handling](https://docs.nextcloud.com/server/stable/user_manual/en/desktop/conflicts.html)
+
+The collaborator saved both edits together under a new filename and synced it. The owner received the exact combined file. SHA-256 checks verified both original edits and the combined copy. For a real conflict, keep both revisions available until the other person confirms that the separately named resolution has arrived. This test covers the shared-folder sync engine on Linux. It leaves Finder, Windows Explorer and iOS behavior to their device checks.
+
+Run the [staging collaboration check](../tests/desktop_collaboration_stage.py) with the same client and exclusion-list options as the single-client test. Use a fresh workspace. The check creates two synthetic staging accounts and retains their fixtures.
+
+```sh
+scratch=$(mktemp -d /dev/shm/cloudey-desktop.XXXXXXXX)
+python3 tests/desktop_collaboration_stage.py \
+  --nextcloudcmd /usr/bin/nextcloudcmd \
+  --exclude-list /etc/Nextcloud/sync-exclude.lst \
+  --workspace "$scratch/collaboration"
+```
