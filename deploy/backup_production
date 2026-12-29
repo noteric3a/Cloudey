@@ -4,20 +4,33 @@ set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
+mode=${1:-}
+if (( $# > 1 )) || [[ -n $mode && $mode != --verify-read && $mode != --recover && $mode != --preflight ]]; then
+    printf 'Usage: %s [--verify-read|--recover|--preflight]\n' "$0" >&2
+    exit 2
+fi
 state="$HOME/.local/share/ee-clouddrive/production"
 source "$state/operator.env"
 test "$(hostname -s)" = "${CLOUD_NAS_HOSTNAME:?}"
 service=ee-clouddrive-backup
 
-if [[ ${1:-} == --recover && ! -f "$state/backup-window.json" ]]; then
+if [[ $mode == --recover && ! -f "$state/backup-window.json" ]]; then
     exit 0
 fi
 
 lock="$state/backup.lock"
-exec 9>"$lock"
-if ! flock -n 9; then
-    [[ ${1:-} == --recover ]]
-    exit
+if [[ $mode == --preflight ]]; then
+    exec 9<"$lock"
+    if ! flock -n -s 9; then
+        printf '%s\n' 'The backup window is busy.' >&2
+        exit 1
+    fi
+else
+    exec 9>>"$lock"
+    if ! flock -n 9; then
+        [[ $mode == --recover ]]
+        exit
+    fi
 fi
 
 cloud=(deploy/cloud production)
@@ -30,7 +43,7 @@ source deploy/backup_window.sh
 window_record="$(read_window)"
 read -r window window_reference <<< "$window_record"
 
-if [[ ${1:-} == --recover ]]; then
+if [[ $mode == --recover ]]; then
     recover_window "$window" "$window_reference"
     exit
 fi
@@ -50,11 +63,13 @@ finish_backup() {
     finish_attempt "$outcome" "$reference" || code=1
     exit "$code"
 }
-trap finish_backup EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
-write_record backup-window.json running "$reference"
-write_record backup-status.json running "$reference"
+if [[ $mode != --preflight ]]; then
+    trap finish_backup EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    write_record backup-window.json running "$reference"
+    write_record backup-status.json running "$reference"
+fi
 
 test "$(docker inspect --format '{{index .Config.Labels "io.ee.purpose"}}' "$service")" = clouddrive-backup
 test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$service")" = none
@@ -82,6 +97,7 @@ if checks.get('status')!='observed' or checks.get('pending_collections')!=0:
     raise SystemExit('Cloudey uploads are open or unavailable.')
 PY
 then
+    if [[ $mode == --preflight ]]; then exit 1; fi
     outcome=deferred
     printf '%s\n' 'Cloudey backup deferred until a current sample shows no open uploads.'
     exit 0
@@ -98,7 +114,11 @@ backends=$(observe_backends)
 read -r database_id database_image database_image_id _ cache_image cache_image_id <<< "$backends"
 test "$(docker image inspect --format '{{.Id}}' "$database_image")" = "$database_image_id"
 test "$(docker image inspect --format '{{.Id}}' "$cache_image")" = "$cache_image_id"
-capture=$(mktemp -d "$state/deployment-$reference-XXXXXXXX")
+if [[ $mode == --preflight ]]; then
+    capture=$(mktemp -d "${TMPDIR:-/tmp}/cloudey-backup-preflight-XXXXXXXX")
+else
+    capture=$(mktemp -d "$state/deployment-$reference-XXXXXXXX")
+fi
 guard=(python3 -IB deploy/dav_overlay_bundle.py backup-state "$app" "$cron" "$app_image_id")
 guard_state=$("${guard[@]}" "$capture/guard-runtime.tar")
 read -r captured_app captured_cron guard_sha256 <<< "$guard_state"
@@ -108,6 +128,23 @@ if [[ $guard_sha256 != - ]]; then
     receipt_guard=("$guard_sha256")
     archive_members+=(guard-runtime.tar)
 fi
+
+# The local custom apps are service bind mounts. Capture the deployment files
+# currently in use, including edits, while keeping private state out of Git.
+printf 'Base commit %s\nApplication image %s\nDatabase image %s\nCache image %s\n' \
+    "$(git rev-parse HEAD)" "$app_image_id" "$database_image" "$cache_image" > "$capture/deployment-info"
+archive_deployment() {
+    git ls-files --cached --others --exclude-standard -z -- apps deploy 'compose*.yaml' README.md DEVELOPMENT.md docs tests |
+        tar --create --file=- --null --files-from=- --directory="$capture" "${archive_members[@]}"
+}
+if [[ $mode == --preflight ]]; then
+    archive_deployment |
+        python3 -IB deploy/recovery_guard.py extract --expected "$guard_sha256" --output "$capture/verified-guard-runtime.tar"
+    "${restic[@]}" --no-lock --no-cache cat config >/dev/null
+    printf '%s\n' 'Backup preflight passed. The runtime, idle check, deployment archive and encrypted repository are available.'
+    exit 0
+fi
+
 # Retain each custom runtime image on the independent disk once, before the
 # application leaves service. A restore can load the verified image offline.
 image_tag="app-image-${app_image_id#sha256:}"
@@ -119,12 +156,7 @@ assert any(r["paths"]==["/app-image.tar"] for r in json.load(sys.stdin))
         "${restic[@]}" backup --stdin --stdin-filename=app-image.tar --tag "$image_tag"
 fi
 
-# The local custom apps are service bind mounts. Capture the deployment files
-# currently in use, including edits, while keeping private state out of Git.
-printf 'Base commit %s\nApplication image %s\nDatabase image %s\nCache image %s\n' \
-    "$(git rev-parse HEAD)" "$app_image_id" "$database_image" "$cache_image" > "$capture/deployment-info"
-git ls-files --cached --others --exclude-standard -z -- apps deploy 'compose*.yaml' README.md DEVELOPMENT.md docs tests |
-    tar --create --file=- --null --files-from=- --directory="$capture" "${archive_members[@]}" |
+archive_deployment |
     "${restic[@]}" backup --stdin --stdin-filename=deployment.tar --tag "$reference" --tag deployment
 
 # Nginx receives SIGQUIT and drains admitted uploads. Abort the capture if
@@ -164,7 +196,7 @@ if [[ $("${guard[@]}") != "$guard_state" ]]; then
 fi
 
 verification=structure
-if [[ "${1:-}" == --verify-read ]]; then
+if [[ $mode == --verify-read ]]; then
     verification=all-data
     "${restic[@]}" check --read-data
 else

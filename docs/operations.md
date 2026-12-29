@@ -87,6 +87,12 @@ Restic keeps the private production repository under `CloudDriveBackup/repositor
 
 The user timer starts daily at **4:15 AM Eastern**. It requires healthy services and a recent status sample with zero open upload collections. After Nginx drains admitted requests, the backup counts uploads again directly. If a collection appeared, the backup reopens the site and defers without disturbing the upload. Otherwise it pauses new cron scheduling, lets existing cron workers finish, and stops the writers before capturing the database and app data. Systemd attempts recovery as soon as the backup exits. The periodic status service also handles recovery after a host failure. Both check that the backup has released its lock before interpreting the last recorded phase.
 
+Run the preflight after updating backup tools or investigating a deferred window. It takes the shared backup lock, checks the running services and idle sample, verifies the deployment tar in a private scratch directory, and opens the encrypted vault read-only. It exits before stopping any service, changing the backup journal or creating snapshots.
+
+```sh
+deploy/backup_production --preflight
+```
+
 ```sh
 systemctl --user list-timers ee-clouddrive-backup.timer
 journalctl --user -u ee-clouddrive-backup.service -n 40
