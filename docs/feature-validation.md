@@ -30,6 +30,14 @@ The status column distinguishes live evidence from checks still open. Record the
 - Keep credentials and real share tokens out of the repository, screenshots and test logs. A server-side API test cannot confirm Finder integration, Face ID or the iOS scheduler. Treat these as device tests.
 - Stock Nextcloud includes many of the required workflows. Explicitly track gaps in browser queue recovery, duplicate detection across folders, transfer visibility and NAS-level monitoring until the relevant row passes.
 
+## Memories video storyboards
+
+With transcoding disabled in the isolated rehearsal, the video's owner received HTTP 403 with `Transcoding disabled` from the storyboard endpoint. The six-second 720p H.264 clip played, sought, and resumed in the direct player. At a 390 CSS-pixel viewport, Photos, Explore, and Albums had accessible names. Explore opened, and Arrow Left on the focused progress slider sought backward.
+
+With the bundled CPU transcoder enabled in the rehearsal, the owner received a WebVTT response with two sprite-backed cues and the corresponding JPEG. A repeat request returned identical WebVTT bytes. A peer account and an anonymous session were denied both assets. The ordinary Nextcloud thumbnail cache remained byte-for-byte identical.
+
+The verified setup used the bundled internal go-vod executable, installed FFmpeg and FFprobe, a private loopback bind, and dedicated scratch and cache directories. The test used a warm, already indexed clip with the scheduled preview worker stopped. The rehearsal returned to disabled transcoding after verification. [Memories transcoding configuration](https://memories.gallery/config/#transcoding) · [Internal transcoder and storyboard cache](https://memories.gallery/hw-transcoding/)
+
 ## Full destination rehearsal
 
 [The capacity drill](../tests/full_disk_review.py) ran Nextcloud 35.0.4 in the isolated review environment with a 16 MiB tmpfs for one synthetic folder. It used a zero free-space reserve only in the test instance so a write could reach the tiny mount's physical limit. The kernel rejected an allocation on that mount after available space fell to 65,536 bytes. Nextcloud returned HTTP 500 for the already admitted direct overwrite and the active fixture's SHA-256 changed. The follow-up retrieved the last good version through authenticated WebDAV, saved it as a new file in available storage and verified the original SHA-256. The failed destination was left alone during recovery. Native client behavior on a full ext4 filesystem remains open.
